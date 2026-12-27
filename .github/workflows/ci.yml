@@ -1,0 +1,197 @@
+name: Rust build and test
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  media:
+    name: Native media (Arch Linux)
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    timeout-minutes: 45
+    steps:
+      - name: Install build tools and system GStreamer plugins
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust python fontconfig openssl \
+            libxkbcommon-x11 ttf-dejavu dbus python-dbus python-gobject \
+            gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav gst-plugin-pipewire libnice libpulse pipewire pipewire-audio
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Dependency retrieval is the only network-using Cargo step. Every build,
+      # lint and test step below runs offline against the resulting cache.
+      - name: Fetch locked dependencies
+        shell: bash
+        run: cargo fetch --locked --target "$(rustc --print host-tuple)"
+
+      - name: Check formatting (Linux)
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (Linux)
+        shell: bash
+        run: cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+
+      - name: Build workspace (locked)
+        shell: bash
+        run: cargo build --workspace --locked --offline
+
+      - name: Reject missing plugins even with a warm Cargo cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          if GST_PLUGIN_SYSTEM_PATH_1_0='' GST_PLUGIN_PATH_1_0='' cargo build --locked --offline 2>missing.log; then
+            exit 1
+          fi
+          grep -F 'Missing required GStreamer feature: pipewiresrc' missing.log
+
+      - name: Check Linux executable dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary=target/debug/nextcloud-talk-native
+          test -x "$binary"
+          if ! dependencies=$(ldd "$binary" 2>&1); then
+            echo "ldd failed for $binary" >&2
+            printf '%s\n' "$dependencies" >&2
+            exit 1
+          fi
+          if grep -Ei 'libQt[0-9]|libslint|not found' <<< "$dependencies"; then
+            echo "Unexpected Qt, shared Slint or unresolved library in $binary" >&2
+            exit 1
+          fi
+          echo "No Qt, shared Slint or missing libraries in $binary"
+
+      # The wrapper fetches only to verify the cache (CARGO_NET_OFFLINE=true)
+      # and runs the locked suite inside scripts/offscreen-test.sh with a
+      # disposable HOME/XDG/D-Bus environment.
+      - name: Test (Linux, isolated)
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: bash scripts/test-rust.sh
+
+      - name: Private Secret Service check (Linux, synthetic private bus)
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: bash scripts/test-secret-service.sh
+
+      - name: Private tray check (Linux, synthetic private bus)
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: 'true'
+        run: bash scripts/test-private-bus.sh
+
+  rust:
+    name: Rust stable (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Install the pinned GStreamer development SDK
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sdk = Join-Path $env:RUNNER_TEMP 'talk-gstreamer'
+          $installer = Join-Path $env:RUNNER_TEMP 'gstreamer.exe'
+          $url = 'https://gstreamer.freedesktop.org/data/pkg/windows/1.28.10/msvc/gstreamer-1.0-msvc-x86_64-1.28.10.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '7c43ad886d746267f818e84aeaddafca1f7d41099a35ef0762b7bef181d3df11') {
+            throw 'Unexpected GStreamer SDK checksum'
+          }
+          $arguments = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TYPE=devel /DIR="' + $sdk + '"'
+          $setup = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'GStreamer installation failed' }
+          "$sdk\bin" >> $env:GITHUB_PATH
+          "PKG_CONFIG=$sdk\bin\pkg-config.exe" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$sdk\lib\pkgconfig" >> $env:GITHUB_ENV
+          "GST_PLUGIN_SYSTEM_PATH_1_0=$sdk\lib\gstreamer-1.0" >> $env:GITHUB_ENV
+          "GST_REGISTRY_1_0=$sdk\registry.bin" >> $env:GITHUB_ENV
+
+      # Dependency retrieval is the only network-using Cargo step. Every build,
+      # lint and test step below runs offline against the resulting cache.
+      - name: Fetch locked dependencies
+        shell: bash
+        run: cargo fetch --locked --target "$(rustc --print host-tuple)"
+
+      - name: Build workspace (locked)
+        shell: bash
+        run: cargo build --workspace --locked --offline
+
+      - name: Test (macOS and Windows, locked)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep the runner's real cargo/rustup caches and the repo target dir.
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            command -v cygpath >/dev/null 2>&1 || { echo "cygpath is required" >&2; exit 1; }
+            runner_temp=$(cygpath -u "${RUNNER_TEMP:?RUNNER_TEMP must be set}")
+            original_home=${USERPROFILE:-${HOME:?HOME must be set}}
+            original_home=$(cygpath -u "$original_home")
+            cargo_home=$(cygpath -w "${CARGO_HOME:-$original_home/.cargo}")
+            rustup_home=$(cygpath -w "${RUSTUP_HOME:-$original_home/.rustup}")
+            cargo_home_check=$(cygpath -u "$cargo_home")
+            rustup_home_check=$(cygpath -u "$rustup_home")
+            native_path() { cygpath -w "$1"; }
+          else
+            runner_temp=${RUNNER_TEMP:?RUNNER_TEMP must be set}
+            original_home=${HOME:?HOME must be set}
+            cargo_home=${CARGO_HOME:-$original_home/.cargo}
+            rustup_home=${RUSTUP_HOME:-$original_home/.rustup}
+            cargo_home_check=$cargo_home
+            rustup_home_check=$rustup_home
+            native_path() { printf '%s\n' "$1"; }
+          fi
+          test -d "$runner_temp"
+          test -d "$cargo_home_check" || { echo "CARGO_HOME is missing: $cargo_home" >&2; exit 1; }
+          test -d "$rustup_home_check" || { echo "RUSTUP_HOME is missing: $rustup_home" >&2; exit 1; }
+
+          root=$(mktemp -d "${runner_temp%/}/talk-rust-test.XXXXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          mkdir -p "$root"/{home,config,cache,data,state,temp,appdata,localappdata}
+
+          env \
+            HOME="$(native_path "$root/home")" \
+            USERPROFILE="$(native_path "$root/home")" \
+            APPDATA="$(native_path "$root/appdata")" \
+            LOCALAPPDATA="$(native_path "$root/localappdata")" \
+            XDG_CONFIG_HOME="$(native_path "$root/config")" \
+            XDG_CACHE_HOME="$(native_path "$root/cache")" \
+            XDG_DATA_HOME="$(native_path "$root/data")" \
+            XDG_STATE_HOME="$(native_path "$root/state")" \
+            TEMP="$(native_path "$root/temp")" \
+            TMP="$(native_path "$root/temp")" \
+            TMPDIR="$(native_path "$root/temp")" \
+            CARGO_HOME="$cargo_home" \
+            RUSTUP_HOME="$rustup_home" \
+            cargo test --workspace --locked --offline

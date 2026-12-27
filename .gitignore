@@ -1,0 +1,17 @@
+/build
+/build-*/
+/target/
+__pycache__/
+*.pyc
+.env
+.env.*
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.key
+*.apk
+*.AppImage
+*.aab
+/docs/port/log/
+/tests/fixtures/live/

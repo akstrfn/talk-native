@@ -1,0 +1,63 @@
+# Build the committed checkout containing this PKGBUILD, not a remote branch.
+pkgname=nextcloud-talk-native-git
+_repo="$startdir/.."
+_commit=$(git -C "$_repo" rev-parse HEAD)
+pkgver="0.1.0.r$(git -C "$_repo" rev-list --count "$_commit").g${_commit:0:12}"
+pkgrel=1
+# Keep upgrades working from earlier Git builds.
+epoch=1
+url='https://github.com/akstrfn/talk-native'
+pkgdesc='Talk Native, an unofficial desktop client for Nextcloud Talk'
+arch=('x86_64')
+license=('LicenseRef-MITNC-1.1')
+depends=(dbus fontconfig glib2 glibc 'gstreamer>=1.26' gst-plugin-pipewire
+         gst-plugins-base-libs gst-plugins-bad-libs gst-plugins-base
+         gst-plugins-good gst-plugins-bad gst-libav libgcc libnice libpulse libx11
+         libxcb libxcursor libxi libxkbcommon libxkbcommon-x11 openssl
+         org.freedesktop.secrets pipewire pipewire-audio pulse-native-provider
+         wayland xdg-desktop-portal xdg-desktop-portal-impl)
+optdepends=('xclip: paste screenshots on X11' 'hunspell: spelling suggestions with a matching language dictionary')
+makedepends=(cargo git pkgconf python)
+
+prepare() {
+    git -C "$_repo" archive --prefix="$_commit/" "$_commit" | bsdtar -xf -
+    cd "$srcdir/$_commit"
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+    cd "$srcdir/$_commit"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR="$srcdir/target"
+    export TALK_BUILD_REVISION="${_commit:0:12}"
+    source scripts/package-env.sh
+    cargo build --frozen --release
+}
+
+check() {
+    cd "$srcdir/$_commit"
+    local cargo_home rustup_home
+    cargo_home=$(realpath -m -- "${CARGO_HOME:-$HOME/.cargo}") || return 1
+    rustup_home=$(realpath -m -- "${RUSTUP_HOME:-$HOME/.rustup}") || return 1
+    bash scripts/offscreen-test.sh env RUSTUP_TOOLCHAIN=stable \
+        CARGO_HOME="$cargo_home" RUSTUP_HOME="$rustup_home" \
+        CARGO_TARGET_DIR="$srcdir/target" cargo test --frozen --workspace --quiet
+}
+
+package() {
+    cd "$srcdir/$_commit"
+    export CARGO_TARGET_DIR="$srcdir/target"
+    install -Dm755 "$srcdir/target/release/nextcloud-talk-native" \
+        "$pkgdir/usr/bin/nextcloud-talk-native"
+    install -Dm644 "resources/nextcloud-talk-slint.desktop" \
+        "$pkgdir/usr/share/applications/nextcloud-talk-slint.desktop"
+    install -Dm644 "resources/nextcloud-talk-slint.svg" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/nextcloud-talk-slint.svg"
+
+    export RUSTUP_TOOLCHAIN=stable
+    cargo metadata --frozen --filter-platform "$(rustc --print host-tuple)" --format-version 1 |
+        python archlinux/notices.py "$pkgdir/usr/share/licenses/$pkgname"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    python scripts/check-package.py "$srcdir/target/release/nextcloud-talk-native" "$pkgdir/usr/share/licenses/$pkgname"
+}

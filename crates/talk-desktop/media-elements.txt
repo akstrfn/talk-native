@@ -1,0 +1,28 @@
+pipewire pipewiresrc
+video4linux2 v4l2src
+alsa alsasrc alsasink
+app appsrc appsink
+audioconvert audioconvert
+audiomixer audiomixer
+audioparsers aacparse
+audioresample audioresample
+audiotestsrc audiotestsrc
+coreelements capsfilter identity input-selector queue tee
+dtls dtlssrtpenc dtlssrtpdec
+isomp4 qtdemux
+jpeg jpegdec
+libav avdec_h264 avdec_aac
+matroska matroskademux
+nice nicesrc nicesink
+opus opusenc opusdec
+playback decodebin
+rtp rtpvp8pay rtpvp8depay rtpopuspay rtpopusdepay
+rtpmanager rtpbin
+srtp srtpenc srtpdec
+videoconvertscale videoconvert videoscale videoconvertscale
+videoparsersbad h264parse vp9parse
+videorate videorate
+videotestsrc videotestsrc
+vpx vp8enc vp8dec vp9dec
+webrtc webrtcbin
+webrtcdsp webrtcdsp webrtcechoprobe

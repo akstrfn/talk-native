@@ -1,0 +1,2032 @@
+import { Date, Time, Button, LineEdit, ListView, ComboBox, TextEdit, ScrollView } from "std-widgets.slint";
+import { Preferences, Theme, Label, Tool, Dialog, DismissArea } from "shared.slint";
+import { SettingsPane } from "preferences.slint";
+import { SchedulePicker, ComposerButton, ComposerMenu, ComposerPopup, EmojiChoice, VoiceMode, VoiceBar } from "composer.slint";
+import { CallMetric, CallView, SoundTest, Tile, CallStage, IncomingCall, IncomingCard } from "call.slint";
+import { MediaViewer, Playback, VideoMode } from "viewer.slint";
+export { Preferences, Playback, VideoMode, VoiceMode, ComposerMenu, EmojiChoice, Date, Time, CallMetric, CallView, SoundTest, Tile, IncomingCall }
+
+export enum ListState { ready, loading, retrying, failed }
+export enum MessageGroup { new-day, separate, continued }
+export enum SharedTab { recent, files, media, more }
+// A send or a title update must not re-evaluate every visible image.
+export struct RoomScope {
+    active: string, target: string,
+    avatars: bool, avatar-version: string, media-ready: bool, cached: bool, automatic-previews: bool,
+}
+export struct RoomView {
+    list-state: ListState, editor-hint: string, retry-settings: bool, permissions-pending: bool,
+    permissions-ready: bool,
+    can-send: bool, sending: string, sending-group: MessageGroup, initials: string, status: string,
+    heading: string, subtitle: string, writable: bool, has-older: bool, loading-older: bool,
+    can-attach: bool, can-poll: bool, can-react: bool,
+    threads: bool, voice: bool, participants: bool, poll-details: bool, can-call: bool, in-call: bool, silent-available: bool, can-schedule: bool,
+}
+
+export struct Channel {
+    token: string, title: string, initials: string, status: string, avatar-version: string, preview: string, stamp: string,
+    unread: int, favourite: bool, mention: bool, in-call: bool, muted: bool, draft: bool,
+}
+export struct Detail {
+    kind: string, key: string, title: string, hint: string, selected: bool,
+}
+export struct Post {
+    key: string, author: string, initials: string, body: string, stamp: string,
+    quote: string, quote-key: string, reactions: [Detail], cards: [Detail], pending-poll: string, day: string, own: bool, system: bool,
+    grouped: bool, unread: bool, actionable: bool, replyable: bool, editable: bool,
+}
+export struct Choice {
+    label: string, hint: string, danger: bool, preview: bool,
+}
+export struct PanelView {
+    shared-tab: SharedTab, shared-kind: string,
+    pasted: [image],
+    schedule-date: Date, schedule-time: Time,
+    voice: VoiceMode, seconds: float, levels: [float],
+    title: string, info: string, prompt: string, submit-label: string,
+    choices: [Choice], choice-hints: int, choice-previews: int, people-search: bool, message-search: bool, search-term: string, section: string,
+    thread: bool, secret: bool, multiline: bool, read-only: bool, wrap-choices: bool,
+}
+
+component Receipt inherits Image {
+    in property <bool> seen;
+    width: 19px; height: 17px;
+    source: seen ? @image-url("../../resources/icons/read.svg") : @image-url("../../resources/icons/sent.svg");
+    colorize: seen ? Theme.accent : Theme.muted;
+    accessible-role: image;
+    accessible-label: seen ? "Seen" : "Sent";
+}
+
+component Avatar inherits Rectangle {
+    in property <string> initials;
+    in property <string> status;
+    in property <[image]> photo;
+    in property <bool> own;
+    width: 40px; height: 40px; border-radius: 20px;
+    background: own ? #0077b6 : #5362a5;
+    Label {
+        text: root.initials;
+        color: white; font-weight: 600;
+        horizontal-alignment: center;
+    }
+    if root.photo.length > 0 && root.photo[0].width > 0: Rectangle {
+        border-radius: 20px; clip: true;
+        Image { width: 100%; height: 100%; source: root.photo[0]; image-fit: cover; }
+    }
+    if root.status != "": Rectangle {
+        x: parent.width - 13px; y: parent.height - 13px;
+        width: 15px; height: 15px; border-radius: 8px;
+        border-width: 2px; border-color: Theme.surface;
+        background: root.status == "Online" ? #1d994f : root.status == "Away" ? #e39700
+            : root.status == "Offline" ? #788895 : #d63d43;
+        if root.status == "Do not disturb" || root.status == "Busy": Rectangle {
+            width: 7px; height: 2px; background: white;
+        }
+    }
+}
+
+component RowAction inherits Tool {
+    min-width: 24px; max-width: 24px;
+    min-height: 24px; max-height: 24px;
+    border-radius: 6px;
+}
+
+export component Desktop inherits Window {
+    in property <CallView> call-view;
+    in property <[Tile]> call-tiles;
+    in property <image> local-video;
+    in-out property <int> camera-index;
+    in-out property <int> mic-index;
+    in-out property <int> speaker-index;
+    in property <float> mic-level;
+    in-out property <bool> call-camera;
+    in-out property <bool> call-mic;
+    in-out property <bool> call-consent;
+    in-out property <bool> call-silent;
+    in-out property <bool> call-mini;
+    in-out property <bool> call-preview-hidden;
+    in-out property <string> incoming-caller;
+    in-out property <string> incoming-initials;
+    callback respond-incoming(bool);
+    callback background-app();
+    in-out property <bool> mirror-camera: true;
+    in-out property <int> call-focus: -1;
+    out property <int> call-main;
+    in property <int> call-speaker: -1;
+    in-out property <int> call-noise: 2;
+    in-out property <bool> call-echo: true;
+    in-out property <bool> call-gain: true;
+    in-out property <bool> call-fullscreen;
+    private property <bool> call-open: root.call-view.title != "";
+    callback call-action(string);
+    in property <int> unread-total;
+    in property <string> seen-id;
+    pure callback seen-through(string, string) -> bool;
+    private property <image> no-icon;
+    private property <bool> phone: Preferences.mobile || keyboard-routing.width < 540px;
+    private property <bool> ime-visible: root.virtual-keyboard-size.height > 0px;
+    private property <bool> mobile-editor: Preferences.mobile && composer.has-focus
+        && root.chat-visible && !root.modal && !root.backgrounded;
+    private property <bool> dismiss-pending;
+    changed mobile-editor => { if !root.mobile-editor { root.dismiss-pending = false; } }
+    changed ime-visible => {
+        root.dismiss-pending = root.mobile-editor && !root.ime-visible;
+        if root.mobile-editor && root.ime-visible { root.editor-active = true; }
+    }
+    // Android can report the final keyboard size followed by a zero-height
+    // first animation frame. Only a settled dismissal should release focus.
+    Timer {
+        interval: 120ms; running: root.dismiss-pending;
+        triggered => {
+            root.dismiss-pending = false;
+            if root.ime-visible || !root.mobile-editor { return; }
+            let active = root.editor-active;
+            composer.clear-selection();
+            root.formatting = false;
+            keyboard-routing.focus();
+            root.router-active = active;
+        }
+    }
+    in property <string> focus-id;
+    in property <bool> attaching;
+    in property <string> file-drop-target;
+    changed attaching => { root.tail-changed(); }
+    in property <string> preview-file;
+    in property <Playback> playback;
+    callback seek-video(float);
+    in property <[image]> preview-photo;
+    in property <[image]> preview-fallback;
+    private property <bool> viewing-image: root.preview-file != "";
+    pure callback shared-photo(int, [Choice]) -> [image];
+    pure callback room-photo(string, string) -> [image];
+    pure callback message-photo(string, string, string, string) -> [image];
+    // A ListView can measure the first row before jumping to the saved position.
+    private property <bool> show-media: root.room-scope.media-ready && !root.context && root.chat-visible
+        && !root.initial-restore;
+    in-out property <int> current-choice: -1;
+    title: (unread-total > 0 ? "(" + unread-total + ") " : "")
+        + (heading == "" ? "Talk Native" : heading + " · Talk Native")
+        + (Preferences.temporary ? " · Temporary session" : "");
+    // The same SVG as the installed desktop entry. The
+    // build embeds the bytes (SLINT_EMBED_RESOURCES=embed-files) so the native
+    // binary never resolves this checkout path at runtime. Exposed read-only so
+    // the native smoke validates the decoded resource instead of a copy.
+    out property <image> app-icon: @image-url("../../resources/nextcloud-talk-slint.svg");
+    icon: root.app-icon;
+    background: Theme.surface;
+    // Keep the preferred window size independent of content zoom. Slint
+    // then reapplies the logical minimum at each new content scale.
+    preferred-width: 1240px * 100 / Preferences.zoom;
+    preferred-height: 780px * 100 / Preferences.zoom;
+    min-width: 425px; min-height: 290px;
+    out property <length> min-view-width: self.min-width;
+    out property <length> min-view-height: self.min-height;
+    out property <bool> compact: keyboard-routing.width < 810px;
+    in-out property <bool> show-rooms;
+    in-out property <bool> home;
+    in property <[Channel]> dashboard;
+    in property <bool> alphabetical;
+    out property <bool> chat-visible: !home && (!compact || (!show-rooms && active != ""));
+    changed chat-visible => { root.tail-changed(); }
+    changed compact => { if !self.compact { self.show-rooms = false; } }
+    default-font-size: Preferences.large ? 18px : 15px;
+    in property <[Channel]> rooms;
+    in property <[Post]> messages;
+    in property <RoomScope> room-scope;
+    in property <RoomView> room-view;
+    out property <string> active: room-scope.active;
+    in property <string> account;
+    in property <string> account-initials;
+    in property <[image]> account-photo;
+    out property <string> heading: room-view.heading;
+    out property <string> subtitle: room-view.subtitle;
+    in property <string> notice;
+    out property <bool> writable: room-view.writable && !context;
+    out property <bool> poll-details: room-view.poll-details;
+    private property <bool> show-composer: root.active != "" && !root.context;
+    private property <bool> blocked-editor: root.show-composer && !root.writable
+        && !root.room-scope.cached && !root.warm-draft-visible && !root.attaching && !root.voice-open;
+    private property <string> editor-hint: root.room-view.editor-hint != "" ? root.room-view.editor-hint : "Write a message…";
+    private property <string> list-status: root.room-view.list-state == ListState.loading ? "Loading conversations…"
+        : root.room-view.list-state == ListState.retrying ? "Waiting to retry…"
+        : root.room-view.list-state == ListState.failed ? "Could not load conversations."
+        : root.native-host && root.account == "" ? "Sign in to start chatting" : "";
+    out property <bool> can-call: room-view.can-call;
+    out property <bool> in-call: room-view.in-call;
+    in property <bool> context;
+    in property <int> presence: -1;
+    callback user-activity();
+    in property <bool> paste-pending;
+    callback paste-image() -> bool;
+    callback remove-pasted(int);
+    public function paste-text() { composer.paste(); }
+    // Mobile focus can move between controls and system dialogs independently
+    // of the Activity lifecycle. Only the host can resume a paused Activity.
+    in property <bool> suspended;
+    private property <bool> desktop-inactive;
+    out property <bool> backgrounded: Preferences.mobile ? root.suspended : root.desktop-inactive;
+    in property <bool> preview;
+    // Enable interactive routes only after the host has installed its callbacks.
+    in property <bool> native-host;
+    in property <bool> desktop-services;
+    callback quit-app();
+    callback attention-required();
+    private property <bool> account-rejected: Preferences.rejected;
+    changed account-rejected => {
+        if self.account-rejected {
+            root.shortcuts = false;
+            root.attention-required();
+        }
+    }
+    callback tray-changed(int, bool);
+    callback alert(string, string, bool);
+    callback message-tone(bool);
+    callback cancel-alerts();
+    private property <bool> symbolic: Preferences.monochrome;
+    changed symbolic => { root.tray-changed(root.unread-total, root.symbolic); }
+    changed unread-total => { root.tray-changed(root.unread-total, root.symbolic); }
+    in property <bool> recovery-available;
+    // Slint allows programmatic focus in a *background* window. Only a
+    // window-manager/interactive focus event or a key in the focused editor
+    // is positive evidence. Other controls and hidden windows fail closed.
+    private property <bool> router-active;
+    private property <bool> editor-active;
+    out property <bool> reading-focus: root.native-host
+        && ((root.router-active && keyboard-routing.has-focus) || (root.editor-active && composer.has-focus));
+    changed backgrounded => {
+        if root.backgrounded { Preferences.back-down = false; }
+        root.tail-changed();
+    }
+    changed reading-focus => { root.tail-changed(); }
+    public function forget-reading-focus() {
+        root.compose-target = "";
+        root.router-active = false;
+        root.editor-active = false;
+        root.desktop-inactive = false;
+    }
+    out property <bool> silent-available: room-view.silent-available;
+    in-out property <bool> silent;
+    in property <bool> spelling;
+    in-out property <bool> formatting;
+    private property <bool> show-format: root.show-composer && root.writable && !root.voice-open
+        && (root.formatting || (composer.has-focus && root.draft != "" && root.cursor != root.anchor));
+    changed active => { root.formatting = false; }
+    out property <bool> show-mic: root.desktop-services && root.room-view.voice && root.room-view.sending == ""
+        && root.draft == "" && !root.has-preedit && root.replying == "" && !root.silent;
+    in-out property <string> draft <=> composer.text;
+    pure callback has-message(string) -> bool;
+    pure callback render-body(string) -> styled-text;
+    out property <bool> send-enabled: !root.paste-pending && root.writable && root.room-view.can-send
+        && !root.has-preedit && root.has-message(root.draft);
+    out property <length> composer-height: clamp(composer.preferred-height + 20px, 42px, clamp(keyboard-routing.height * 0.25, 52px, 148px));
+    out property <int> cursor: composer.cursor-position-byte-offset;
+    out property <int> anchor: composer.anchor-position-byte-offset;
+    out property <bool> composing: composer.has-focus && composer.preedit-text == "" && composer.enabled;
+    out property <bool> has-preedit: composer.preedit-text != "";
+    in property <[Choice]> suggestions;
+    in-out property <int> selected-mention;
+    callback mention-query();
+    callback complete-mention(int);
+    // Text and both ends of a selection usually change together in one keystroke.
+    private property <{text: string, anchor: int, cursor: int, composing: bool}> editor-state: {
+        text: root.draft, anchor: root.anchor, cursor: root.cursor, composing: root.composing
+    };
+    changed editor-state => { root.mention-query(); }
+    public function select-draft(start: int, end: int) {
+        if root.warm-draft-visible { return; }
+        if !composer.has-focus { root.editor-active = false; }
+        composer.focus();
+        composer.set-selection-offsets(start, end);
+    }
+    // Restore byte selection without requesting focus or arming reads.
+    public function restore-draft-selection(start: int, end: int) {
+        composer.set-selection-offsets(start, end);
+    }
+    // Phase 5c.2 native foreground clipboard entry point for later presenter
+    // calls. The hidden source never takes focus, keeps no payload between
+    // calls, and is cleared immediately after copy(). Slint exposes no
+    // publication result, so this is void and callers must not claim success.
+    clipboard-source := TextInput {
+        visible: false;
+        single-line: false;
+    }
+    // Read-only evidence for native tests: the source holds no payload and did
+    // not take focus. It does not assert that the platform published the copy.
+    out property <bool> clipboard-source-idle: clipboard-source.text == "" && !clipboard-source.has-focus;
+    public function copy-text(value: string) {
+        if !root.native-host || value == "" { return; }
+        clipboard-source.text = value;
+        clipboard-source.select-all();
+        clipboard-source.copy();
+        clipboard-source.text = "";
+    }
+    // Callers must validate the encoded URL before invoking this function.
+    public function open-external-url(url: string) -> bool {
+        if !root.native-host || url == "" { return false; }
+        return Platform.open-url(url);
+    }
+    in property <string> replying;
+    in property <PanelView> panel-view;
+    out property <string> panel: panel-view.title;
+    private property <bool> sidebar: panel != "" && panel-view.section != "";
+    private property <length> side-width: min(332px, root.width);
+    out property <bool> docked: sidebar && root.width >= 1080px;
+    private property <bool> voice-open: root.panel-view.voice != VoiceMode.idle;
+    private property <bool> covered: root.incoming-caller != "" || (root.call-open && !root.call-mini) || root.viewing-image || (panel != "" && !docked);
+    out property <bool> modal: root.covered || tools.is-open;
+    private property <ComposerMenu> menu-kind;
+    private property <string> menu-target;
+    private property <string> reaction-key;
+    private property <length> reaction-y;
+    private property <[EmojiChoice]> palette;
+    private property <bool> can-react: !root.context && root.room-view.can-react;
+    // Tab traverses individual controls even when an ancestor FocusScope
+    // is disabled. A docked sidebar leaves the main surface interactive.
+    private property <bool> main-enabled: !root.covered && !Preferences.open;
+    private property <bool> can-pick: root.chat-visible && root.main-enabled;
+    private property <bool> menu-valid: root.can-pick && root.room-scope.target == root.menu-target
+        && (root.reaction-key == "" ? root.writable : root.can-react)
+        && (root.menu-kind != ComposerMenu.add || (root.room-view.can-attach && root.room-view.can-poll && !root.attaching))
+        && (root.menu-kind != ComposerMenu.delivery || root.silent-available || (root.room-view.can-schedule && root.send-enabled));
+    private property <bool> cancel-menu: tools.is-open && !root.menu-valid;
+    changed cancel-menu => { if root.cancel-menu { tools.close(); } }
+    callback compose-action(string, string, string);
+    callback emoji-options(string) -> [EmojiChoice];
+    callback react(string, string, string, bool);
+    public function show-reactions(key: string, y: length) {
+        if key == "" { return; }
+        root.open-menu(ComposerMenu.emoji, key, y);
+    }
+    public function show-menu(kind: ComposerMenu) {
+        root.open-menu(kind, "", 0px);
+    }
+    function open-menu(kind: ComposerMenu, key: string, y: length) {
+        if !root.can-pick || root.has-preedit || tools.is-open { return; }
+        root.menu-target = root.room-scope.target;
+        root.menu-kind = kind;
+        root.reaction-key = key;
+        root.reaction-y = y;
+        if !root.menu-valid { return; }
+        if kind == ComposerMenu.emoji {
+            root.palette = root.emoji-options(key);
+            if root.palette.length == 0 { return; }
+        }
+        if key == "" { root.focus-composer(); }
+        tools.show();
+    }
+    changed viewing-image => {
+        root.tail-changed();
+        if root.native-host { keyboard-routing.focus(); }
+    }
+    changed modal => {
+        if root.native-host && root.sidebar && root.covered { keyboard-routing.focus(); }
+        root.tail-changed();
+    }
+    out property <bool> people-search: panel-view.people-search;
+    private property <bool> picking-result: people-search || panel-view.message-search;
+    private property <bool> revised-search: panel-view.search-term != "" && panel-view.search-term != root.value;
+    out property <string> info: revised-search ? "" : panel-view.info;
+    out property <[Choice]> choices: revised-search ? [] : panel-view.choices;
+    out property <string> prompt: panel-view.prompt;
+    out property <bool> multiline: panel-view.multiline;
+    out property <bool> panel-read-only: panel-view.read-only;
+    in-out property <string> value;
+    callback people-query();
+    callback message-query();
+    changed value => {
+        if root.revised-search { root.current-choice = -1; }
+        if root.people-search && root.native-host { root.people-query(); }
+        if root.panel-view.message-search && root.native-host && root.panel-view.search-term != root.value {
+            root.message-query();
+        }
+    }
+    in-out property <string> query <=> search.text;
+    in-out property <int> filter-index <=> filter.current-index;
+    in-out property <string> first-new;
+    out property <bool> at-end: timeline.content-height + timeline.content-y <= timeline.visible-height + 8px;
+    // Opt-in disabled draft preview for an eligible warm revisit.
+    in property <bool> warm-draft-preview;
+    // First visible timeline row, updated from the live delegate geometry.
+    out property <string> viewport-anchor-id;
+    out property <length> viewport-anchor-offset;
+    out property <int> viewport-scroll-sequence: 0;
+    private property <int> anchor-tick: 0;
+    private property <bool> reveal-requested: false;
+    private property <string> reveal-id;
+    private property <length> reveal-offset;
+    private property <bool> restore-active: false;
+    private property <bool> initial-restore: false;
+    private property <bool> pin-bottom-pending: false;
+    private property <bool> follow-bottom: false;
+    private property <int> message-count: root.messages.length;
+    private property <length> timeline-content-y: timeline.content-y;
+    private property <length> timeline-content-height: timeline.content-height;
+    out property <length> timeline-visible-height: timeline.visible-height;
+    private property <bool> warm-draft-visible: root.warm-draft-preview && !root.writable
+        && root.active != "" && root.draft != "" && root.chat-visible;
+    changed timeline-content-y => {
+        root.anchor-tick += 1;
+        if root.messages.length == 0 {
+            root.pin-bottom-pending = false;
+            root.follow-bottom = false;
+        } else {
+            if root.at-end { root.follow-bottom = true; }
+        }
+    }
+    changed timeline-content-height => {
+        root.anchor-tick += 1;
+        if root.messages.length == 0 {
+            root.pin-bottom-pending = false;
+            root.follow-bottom = false;
+        } else if root.follow-bottom {
+            let target = min(0px, timeline.visible-height - timeline.content-height);
+            if timeline.content-y != target {
+                timeline.content-y = target;
+            }
+        }
+    }
+    changed timeline-visible-height => {
+        root.anchor-tick += 1;
+        if root.messages.length == 0 {
+            root.pin-bottom-pending = false;
+            root.follow-bottom = false;
+        } else if root.follow-bottom {
+            let target = min(0px, timeline.visible-height - timeline.content-height);
+            if timeline.content-y != target {
+                timeline.content-y = target;
+            }
+        }
+    }
+    changed messages => {
+        root.anchor-tick += 1;
+        root.viewport-anchor-id = "";
+        root.viewport-anchor-offset = 0px;
+        if root.messages.length == 0 {
+            root.pin-bottom-pending = false;
+            root.follow-bottom = false;
+        }
+    }
+    changed message-count => {
+        if root.message-count == 0 {
+            root.pin-bottom-pending = false;
+            root.follow-bottom = false;
+        }
+    }
+    public function align-anchor(id: string, offset: length) {
+        root.reveal-requested = false;
+        root.reveal-id = id;
+        root.reveal-offset = offset;
+        root.reveal-requested = true;
+        root.anchor-tick += 1;
+    }
+    public function cancel-reveal() {
+        root.reveal-requested = false;
+        root.reveal-id = "";
+        root.initial-restore = false;
+        root.restore-active = false;
+        root.pin-bottom-pending = false;
+        root.follow-bottom = false;
+    }
+    callback select-room(string);
+    callback room-menu(string);
+    // Room navigation (forward, unread-only).
+    callback navigate-room(bool, bool);
+    callback room-row([Channel], string) -> int;
+    callback filter-changed();
+    callback shortcut(string);
+    changed query => {
+        root.search-result = "";
+        root.filter-changed();
+        if root.query == "" { root.reveal-active-room(); }
+        else if root.rooms.length > 0 { root.reveal-room(0); }
+    }
+    changed filter-index => { root.search-result = ""; root.filter-changed(); root.reveal-active-room(); }
+    changed alphabetical => { root.reveal-active-room(); }
+    callback action(string);
+    callback browse-shared(SharedTab);
+    callback dismiss-notice();
+    callback message(string);
+    callback activate(string, string, string);
+    callback visible-poll(string, string);
+    callback choose(int);
+    callback submit();
+    callback send(string);
+    callback tail-changed();
+    changed at-end => {
+        if root.at-end { root.first-new = ""; }
+        root.tail-changed();
+    }
+    public function begin-restore(initial: bool) {
+        root.initial-restore = initial;
+        root.restore-active = true;
+    }
+    function note-user-scroll() {
+        root.viewport-scroll-sequence += 1;
+        root.cancel-reveal();
+    }
+    function reveal-last-row() {
+        if root.messages.length > 0 {
+            timeline.ensure-row-visible(root.messages.length - 1, ScrollBehavior.instant);
+        }
+    }
+    public function pin-latest() {
+        root.follow-bottom = root.messages.length > 0;
+        let fits = timeline.content-height > 0px
+            && timeline.content-height <= timeline.visible-height;
+        if root.messages.length == 0 || fits {
+            root.pin-bottom-pending = false;
+            // A subsequent layout may discover an overflowing last row.
+            if timeline.content-y != 0px {
+                timeline.content-y = 0px;
+            }
+        } else {
+            // A message can exceed the viewport at high zoom. Align its bottom,
+            // not its top as ensure-row-visible would for an oversized delegate.
+            let target = min(0px, timeline.visible-height - timeline.content-height);
+            if timeline.content-y != target {
+                timeline.content-y = target;
+            }
+            root.pin-bottom-pending = true;
+            root.anchor-tick += 1;
+        }
+    }
+    public function latest() {
+        root.note-user-scroll();
+        root.reveal-last-row();
+        root.pin-latest();
+    }
+    public function reveal-row(index: int) {
+        root.follow-bottom = false;
+        root.pin-bottom-pending = false;
+        timeline.ensure-row-visible(index, ScrollBehavior.instant);
+    }
+    public function finish-restore() {
+        root.initial-restore = false;
+        root.restore-active = false;
+    }
+    public function focus-search() {
+        if root.compact { root.home = false; root.show-rooms = true; }
+        search.focus();
+        search.select-all();
+    }
+    private property <string> search-result;
+    function move-result(forward: bool) {
+        if root.rooms.length == 0 { return; }
+        let current = root.search-result == "" ? -1 : root.room-row(root.rooms, root.search-result);
+        let row = current < 0 ? (forward ? 0 : root.rooms.length - 1)
+            : clamp(current + (forward ? 1 : -1), 0, root.rooms.length - 1);
+        root.search-result = root.rooms[row].token;
+        root.reveal-room(row);
+    }
+    // Only an explicit choice requests the editor. A preloaded timeline can
+    // appear before the server has confirmed that this selection is writable.
+    private property <string> compose-target;
+    private property <bool> awaiting-editor: root.compose-target == root.room-scope.target
+        && keyboard-routing.has-focus && root.router-active && !root.backgrounded
+        && root.chat-visible && !root.modal && !Preferences.open;
+    private property <bool> settle-focus: root.compose-target != ""
+        && (!root.awaiting-editor || (root.room-scope.media-ready && !root.room-view.permissions-pending));
+    changed settle-focus => {
+        if !root.settle-focus { return; }
+        let ready = root.awaiting-editor && root.writable;
+        root.compose-target = "";
+        if ready && !Preferences.mobile {
+            composer.focus();
+            root.editor-active = true;
+        }
+    }
+    // Only pointer and keyboard events supply foreground evidence.
+    // Programmatic and accessibility selection use select-room directly.
+    function open-room(token: string) {
+        root.select-room(token);
+        if root.active != token || !root.chat-visible || root.modal || Preferences.open { return; }
+        root.query = "";
+        root.prepare-editor();
+    }
+    function prepare-editor() {
+        keyboard-routing.focus();
+        root.router-active = !root.backgrounded;
+        root.compose-target = root.room-scope.target;
+    }
+    public function focus-composer() {
+        if root.warm-draft-visible { return; }
+        root.show-rooms = false;
+        if !composer.has-focus { root.editor-active = false; }
+        composer.focus();
+    }
+    public function focus-routing() { keyboard-routing.focus(); }
+    public function reveal-room(index: int) {
+        room-list.ensure-row-visible(index, ScrollBehavior.instant);
+    }
+    function reveal-active-room() {
+        if root.active == "" || root.rooms.length == 0 { return; }
+        let row = root.room-row(root.rooms, root.active);
+        if row >= 0 { root.reveal-room(row); }
+    }
+    function move-choice(forward: bool) {
+        root.current-choice = forward ? mod(root.current-choice + 1, root.choices.length)
+            : root.current-choice <= 0 ? root.choices.length - 1 : root.current-choice - 1;
+    }
+    out property <bool> shortcuts;
+    private property <string> shortcut-editor;
+    private property <bool> shortcut-search;
+    private property <bool> account-trouble: Preferences.login-error != "" || Preferences.problem != "";
+    changed account-trouble => { if self.account-trouble { root.shortcuts = false; } }
+    private property <bool> preferences-open: Preferences.open;
+    changed preferences-open => {
+        if !self.preferences-open {
+            if root.native-host {
+                let restore = root.shortcuts && !root.backgrounded;
+                if restore && root.shortcut-search && rail.visible && search.enabled {
+                    search.focus();
+                } else if restore && root.shortcut-editor != "" && root.shortcut-editor == root.room-scope.target
+                    && root.can-pick && root.writable {
+                    let was-active = root.router-active;
+                    root.focus-composer();
+                    root.editor-active = was-active;
+                } else {
+                    keyboard-routing.focus();
+                }
+            }
+            root.shortcut-editor = "";
+            root.shortcut-search = false;
+            root.shortcuts = false;
+        }
+        root.tail-changed();
+    }
+    // Panel changes run after the selected action. Reply may already have
+    // focused the editor by the time the menu finishes closing.
+    changed panel => {
+        if root.native-host {
+            root.tail-changed();
+            if self.panel != "" { root.current-choice = -1; }
+            let editing = (root.docked || self.panel == "") && (composer.has-focus || search.has-focus);
+            if !tools.is-open && !editing
+                && (self.panel == "" || root.panel-read-only || (self.prompt == "" && !self.multiline)) {
+                keyboard-routing.focus();
+            }
+        }
+    }
+    changed panel-read-only => {
+        if root.native-host && root.panel-read-only && root.panel != "" {
+            keyboard-routing.focus();
+        }
+    }
+
+    // A root focus scope lets key events bubble from the focused LineEdit or
+    // TextInput up to one native shortcut router. Chords the editors consume
+    // (Ctrl+PageUp/PageDown) are captured before the focused item. Existing
+    // children share the space between the system bars and the soft keyboard.
+    keyboard-routing := FocusScope {
+        enabled: root.incoming-caller == "" && (!root.call-open || root.call-mini);
+        visible: self.enabled || !root.call-view.live;
+        x: root.safe-area-insets.left;
+        y: root.safe-area-insets.top + (root.call-mini ? 48px : 0px);
+        width: max(0px, root.width - self.x - root.safe-area-insets.right);
+        // The window might already have resized. Use the keyboard's top edge
+        // so we never subtract its height twice.
+        private property <length> bottom: root.height - root.safe-area-insets.bottom;
+        height: max(0px, (root.virtual-keyboard-size.height > 0px
+            && root.virtual-keyboard-size.width >= self.width
+            ? min(self.bottom, root.virtual-keyboard-position.y) : self.bottom) - self.y);
+        // An edge swipe starts as a pointer press. Taking focus here
+        // would hide the Android IME before it could consume Back.
+        focus_on_click: root.native-host && !Preferences.mobile;
+        focus_on_tab_navigation: false;
+        init => { if root.native-host { self.focus(); } }
+        focus-changed-event(reason) => {
+            if root.native-host {
+                root.desktop-inactive = !self.has-focus && reason == FocusReason.window-activation;
+                if reason == FocusReason.pointer-click || reason == FocusReason.tab-navigation { root.user-activity(); }
+                // A pointer or Tab can transfer focus straight into the
+                // editor without producing an editor key event. The read
+                // gate still requires the editor itself to hold focus.
+                if !self.has-focus && (reason == FocusReason.pointer-click || reason == FocusReason.tab-navigation) {
+                    root.editor-active = true;
+                }
+                root.router-active = self.has-focus && (reason == FocusReason.window-activation
+                    || reason == FocusReason.pointer-click || reason == FocusReason.tab-navigation);
+            }
+        }
+        capture-key-released(event) => { return Preferences.release-back(event); }
+        // Capture zoom and room navigation before a focused editor can
+        // consume them. Only zoom remains available inside modal panels.
+        capture-key-pressed(event) => {
+            if Preferences.duplicate-back(event) { return accept; }
+            if !root.native-host {
+                return reject;
+            }
+            root.user-activity();
+            root.desktop-inactive = false;
+            if composer.has-focus { root.editor-active = true; }
+            if self.has-focus { root.router-active = true; }
+            // Ctrl+= and Ctrl++ (Shift allowed) zoom in, Ctrl+- out and
+            // Ctrl+0 resets. Unlike the other routes
+            // zoom is not modal, and auto-repeat keeps stepping.
+            if event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                if event.text == "=" || event.text == "+" { Preferences.step-zoom(1); return accept; }
+                if event.text == "-" { Preferences.step-zoom(-1); return accept; }
+                if event.text == "0" { Preferences.set-zoom(100); return accept; }
+            }
+            if event.text == "v" && event.modifiers.control && !event.modifiers.shift
+                && !event.modifiers.alt && !event.modifiers.meta && !Preferences.open && !root.viewing-image
+                && ((root.composing && root.can-pick) || root.panel-view.pasted.length > 0) {
+                if event.repeat || root.paste-image() { return accept; }
+            }
+            if root.call-open && !root.call-mini {
+                if (event.text == Key.Escape || (Preferences.mobile && event.text == Key.Back)) && !event.repeat { root.call-action(root.call-fullscreen ? "fullscreen" : root.call-view.live ? "minimize" : "leave"); }
+                return accept;
+            }
+            if root.viewing-image {
+                return viewer.shortcut(event);
+            }
+            // One press can open another form. Its repeats must not submit it.
+            if event.repeat && event.text == Key.Return && root.modal && !root.multiline {
+                return accept;
+            }
+            // Tab in either direction hands activation back to the focused
+            // button. A highlighted person can start a chat immediately.
+            if root.panel != "" && (event.text == Key.Tab || event.text == Key.Backtab) {
+                root.current-choice = -1;
+                return reject;
+            }
+            // Search editors share the list keys. Other inputs keep them.
+            if !root.voice-open && root.panel != "" && (!root.docked || keyboard-routing.has-focus) && !Preferences.open && root.choices.length > 0
+                && (root.picking-result || (root.prompt == "" && !root.multiline))
+                && !event.modifiers.control && !event.modifiers.shift
+                && !event.modifiers.alt && !event.modifiers.meta {
+                if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                    if !root.picking-result { keyboard-routing.focus(); }
+                    root.move-choice(event.text == Key.DownArrow);
+                    return accept;
+                }
+                if event.text == Key.Return {
+                    if root.current-choice < 0 { return reject; }
+                    if root.current-choice < root.choices.length { root.choose(root.current-choice); }
+                    return accept;
+                }
+                root.current-choice = -1;
+            }
+            if Preferences.open || root.modal {
+                return reject;
+            }
+            if event.text == Key.F1 && !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.meta && !event.modifiers.shift {
+                if !event.repeat {
+                    root.shortcut-editor = composer.has-focus ? root.room-scope.target : "";
+                    root.shortcut-search = search.has-focus;
+                    root.shortcuts = true;
+                    Preferences.open = true;
+                }
+                return accept;
+            }
+            if search.has-focus && !event.modifiers.control && !event.modifiers.alt
+                && !event.modifiers.meta && !event.modifiers.shift
+                && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                root.move-result(event.text == Key.DownArrow);
+                return accept;
+            }
+            if event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta
+                && (event.text == Key.PageUp || event.text == Key.PageDown) {
+                let previous = root.active;
+                root.navigate-room(event.text == Key.PageDown, event.modifiers.shift);
+                if root.active != previous && root.active != "" && root.chat-visible && !root.modal {
+                    root.prepare-editor();
+                }
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(event) => {
+            if !root.native-host {
+                return reject;
+            }
+            // Unmodified Escape dismisses exactly one layer, highest first, as
+            // other shortcuts do. Auto-repeat must not keep closing.
+            if (event.text == Key.Escape || (Preferences.mobile && event.text == Key.Back)) && !event.repeat
+                && !event.modifiers.control && !event.modifiers.shift
+                && !event.modifiers.alt && !event.modifiers.meta {
+                if Preferences.open {
+                    Preferences.open = false;
+                    keyboard-routing.focus();
+                    root.router-active = !root.backgrounded;
+                } else if search.has-focus && !root.modal && (root.query != "" || root.search-result != "") {
+                    root.query = "";
+                    root.search-result = "";
+                } else if root.panel != "" && !root.docked {
+                    root.action("close");
+                } else if root.home {
+                    root.home = false;
+                } else if root.suggestions.length > 0 {
+                    root.complete-mention(-1);
+                } else if root.show-rooms {
+                    if Preferences.mobile && event.text == Key.Back { root.background-app(); }
+                    else { root.show-rooms = false; }
+                } else if root.replying != "" && root.writable && (!root.docked || composer.has-focus) {
+                    root.action("cancel-reply");
+                } else if root.docked {
+                    root.action("close");
+                } else if root.context {
+                    root.action("latest");
+                } else if root.query != "" {
+                    root.query = "";
+                } else if Preferences.mobile && event.text == Key.Back {
+                    if root.compact && root.chat-visible { root.show-rooms = true; }
+                    else { root.background-app(); }
+                } else {
+                    return reject;
+                }
+                return accept;
+            }
+            if Preferences.open || root.modal {
+                return reject;
+            }
+            // Require exactly Control; modifier chords
+            // such as Ctrl+Shift+K stay with the focused editor.
+            if !event.modifiers.control || event.modifiers.shift
+                || event.modifiers.alt || event.modifiers.meta {
+                return reject;
+            }
+            if event.text == "k" { root.focus-search(); return accept; }
+            if event.text == "f" {
+                if root.chat-visible && root.room-scope.media-ready { root.action("search"); }
+                else { root.focus-search(); }
+                return accept;
+            }
+            if root.home && event.text != "n" && event.text != "," { return reject; }
+            if event.text == "l" {
+                if root.writable {
+                    root.focus-composer();
+                    root.editor-active = composer.has-focus;
+                }
+                return accept;
+            }
+            if event.text == "n" { root.action("new"); return accept; }
+            if event.text == "m" {
+                if root.active != "" { root.room-menu(root.active); }
+                return accept;
+            }
+            if event.text == "," { Preferences.open = true; return accept; }
+            return reject;
+        }
+
+    // The existing desktop surface stays at its original indentation so this
+    // focus wrapper does not turn into a whole-file reformat.
+    rail := Rectangle {
+        visible: !root.viewing-image && (!root.compact || (!root.home && !root.chat-visible));
+        x: 0px; width: root.compact ? parent.width : root.width < 1020px ? 256px : 318px; height: parent.height;
+        background: Theme.rail;
+        VerticalLayout {
+            padding: 12px; spacing: 8px;
+            HorizontalLayout {
+                height: 36px; spacing: 4px;
+                if root.compact && root.active != "": Tool { enabled: root.main-enabled; label: "Back"; clicked => { root.show-rooms = false; } }
+                Tool { enabled: root.main-enabled; label: "Home"; width: 36px; primary: root.home;
+                    icon: @image-url("../../resources/icons/home.svg"); clicked => { root.action("home"); } }
+                if root.room-view.threads: Tool { enabled: root.main-enabled; label: "Threads"; width: 36px;
+                    icon: @image-url("../../resources/icons/threads.svg"); clicked => { root.action("threads"); } }
+                Rectangle { horizontal-stretch: 1; }
+                Tool { enabled: root.main-enabled; label: "Refresh"; width: 36px;
+                    icon: @image-url("../../resources/icons/refresh.svg"); clicked => { root.action("refresh"); } }
+                Tool { enabled: root.main-enabled; label: "New conversation"; width: 36px; primary: true;
+                    icon: @image-url("../../resources/icons/new-chat.svg"); clicked => { root.action("new"); } }
+            }
+            HorizontalLayout {
+                spacing: 4px;
+                search := LineEdit {
+                    enabled: !root.modal && !Preferences.open;
+                    horizontal-stretch: 1; placeholder-text: "Search conversations";
+                    changed has-focus => { if !self.has-focus { root.search-result = ""; } }
+                    accepted(_) => {
+                        let row = root.search-result == "" ? 0 : root.room-row(root.rooms, root.search-result);
+                        if row >= 0 && row < root.rooms.length { root.open-room(root.rooms[row].token); }
+                        else { root.search-result = ""; }
+                    }
+                }
+                Tool { enabled: root.main-enabled; width: 34px; label: "Sort conversations"; primary: root.alphabetical;
+                    icon: @image-url("../../resources/icons/sort.svg"); clicked => { root.action("sort"); } }
+            }
+            filter := ComboBox {
+                enabled: root.main-enabled;
+                model: ["All conversations", "Unread", "Mentions", "Favourites", "Archived"];
+            }
+            if root.rooms.length == 0 && (root.list-status == "" || root.compact): VerticalLayout {
+                spacing: 4px; padding-top: root.height < 350px ? 0px : 12px;
+                vertical-stretch: 1; alignment: start;
+                Label {
+                    text: root.list-status != "" ? root.list-status
+                        : root.query != "" ? "No matching conversations" : root.filter-index == 1
+                        ? "No unread conversations" : root.filter-index == 2 ? "No mentions"
+                        : root.filter-index == 3 ? "No favourites" : root.filter-index == 4
+                        ? "No archived conversations" : "No conversations yet";
+                    wrap: word-wrap;
+                    color: Theme.muted; horizontal-alignment: center;
+                }
+                if root.list-status == "" && (root.query != "" || root.filter-index > 0): Tool {
+                    enabled: root.main-enabled;
+                    label: "Show all conversations";
+                    clicked => { root.query = ""; root.filter-index = 0; root.focus-search(); }
+                }
+                if root.compact && root.room-view.list-state == ListState.failed: Tool {
+                    enabled: root.main-enabled; label: "Try again"; clicked => { root.action("refresh"); }
+                }
+                if root.compact && root.native-host && root.account == "": Tool {
+                    enabled: root.main-enabled; label: "Sign in"; clicked => { Preferences.open = true; }
+                }
+            }
+            room-list := ListView {
+                vertical-stretch: 1;
+                visible: root.rooms.length > 0 || (root.list-status != "" && !root.compact);
+                min-height: 0px; max-height: self.visible ? root.height : 0px;
+                for room in root.rooms: Rectangle {
+                    height: 74px;
+                    private property <length> row-end: self.width - Theme.scroll-gutter;
+                    border-radius: 12px;
+                    accessible-role: button;
+                    accessible-label: room.title + (room.draft ? ", draft" : "") + (room.status == "" ? "" : ", " + room.status) + (room.unread > 0 ? ", " + room.unread + " unread" : "");
+                    accessible-enabled: root.main-enabled;
+                    accessible-action-default => { if root.main-enabled { root.select-room(room.token); } }
+                    border-width: root.search-result == room.token ? 2px : 0px;
+                    border-color: Theme.accent;
+                    background: room.token == root.active ? Theme.selection : touch.has-hover ? Theme.surface : transparent;
+                    Avatar {
+                        x: 8px; y: 17px; initials: room.initials; status: room.status;
+                        photo: root.room-scope.avatars && room.avatar-version != ""
+                            ? root.room-photo(room.token, room.avatar-version) : [];
+                    }
+                    Label {
+                        x: 57px; y: 11px; height: 24px;
+                        width: row-end - 116px;
+                        text: (room.favourite ? "★ " : "") + room.title;
+                        font-weight: 600;
+                    }
+                    Label {
+                        x: row-end - 61px; width: 56px; y: 12px; height: 21px;
+                        visible: !touch.has-hover && !more.has-hover;
+                        text: room.in-call ? "In call" : room.muted ? "Muted" : room.stamp;
+                        font-size: Theme.small; color: room.in-call ? Theme.accent : Theme.muted;
+                        horizontal-alignment: right;
+                    }
+                    HorizontalLayout {
+                        x: 57px; y: 37px; height: 24px;
+                        width: row-end - (room.unread > 0 ? 108px : 67px);
+                        spacing: 6px;
+                        if room.draft: Label {
+                            text: "Draft"; color: Theme.accent; font-size: Theme.small; font-weight: 600;
+                            width: self.preferred-width;
+                        }
+                        Label {
+                            text: room.draft && room.preview != "" ? "· " + room.preview : room.preview;
+                            font-size: Theme.small; color: Theme.muted; horizontal-stretch: 1;
+                        }
+                    }
+                    if room.unread > 0: Rectangle {
+                        x: row-end - 45px; y: 37px; width: 39px; height: 23px;
+                        border-radius: 12px; background: #0077b6;
+                        Label { text: (room.mention ? "@" : "") + (room.unread > 99 ? "99+" : "" + room.unread); horizontal-alignment: center; color: white; font-size: 12px; }
+                    }
+                    touch := TouchArea {
+                        enabled: root.main-enabled;
+                        mouse-cursor: pointer;
+                        clicked => { root.open-room(room.token); }
+                        scroll-event(event) => { root.user-activity(); return reject; }
+                        pointer-event(event) => {
+                            root.user-activity();
+                            if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                                root.room-menu(room.token);
+                            }
+                        }
+                    }
+                    more := TouchArea {
+                        enabled: root.main-enabled;
+                        x: row-end - 47px; y: 4px; width: 44px; height: 32px;
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: "Actions for " + room.title;
+                        accessible-enabled: root.main-enabled;
+                        accessible-action-default => { if root.main-enabled { root.room-menu(room.token); } }
+                        clicked => { root.room-menu(room.token); }
+                        if touch.has-hover || more.has-hover: Rectangle {
+                            background: more.has-hover ? Theme.selection : Theme.surface;
+                            border-radius: 8px;
+                            Label { text: "⋯"; font-size: 20px; horizontal-alignment: center; }
+                        }
+                    }
+                }
+            }
+            if root.native-host && root.recovery-available: Tool {
+                enabled: root.main-enabled;
+                label: "Recovered messages";
+                clicked => { root.action("recover"); }
+            }
+            Rectangle { height: 1px; background: Theme.rule; }
+            HorizontalLayout {
+                height: 44px; spacing: 6px;
+                if root.native-host && root.account != "": Tool {
+                    horizontal-stretch: 1;
+                    content-only: true;
+                    enabled: root.main-enabled && !Preferences.connecting;
+                    label: "Switch account, " + root.account
+                        + (root.presence == 0 ? ", active locally" : root.presence == 1 ? ", idle locally"
+                            : root.presence == 2 ? ", away locally" : "");
+                    clicked => { root.action("accounts"); }
+                    Avatar {
+                        x: 2px; width: 34px; height: 34px; own: true;
+                        initials: root.account-initials;
+                        photo: root.account-photo;
+                        status: root.presence == 0 ? "Online" : root.presence == 1 ? "Away"
+                            : root.presence == 2 ? "Offline" : "";
+                    }
+                    Label {
+                        x: 44px; width: max(0px, parent.width - 61px);
+                        text: Preferences.connecting ? Preferences.account-progress : root.account;
+                    }
+                    Label { x: parent.width - 16px; width: 16px; text: "▾"; color: Theme.muted; }
+                }
+                if !root.native-host || root.account == "": Label {
+                    text: root.preview ? "Offline preview" : root.account; horizontal-stretch: 1;
+                }
+                if root.native-host && root.account != "": Tool { enabled: root.main-enabled; label: "Info"; clicked => { root.action("diagnostics"); } }
+                Tool {
+                    enabled: root.main-enabled; label: "Settings"; width: 36px;
+                    icon: @image-url("../../resources/icons/tune.svg");
+                    clicked => { Preferences.open = true; }
+                }
+            }
+        }
+    }
+
+    if root.home: VerticalLayout {
+        x: root.compact ? 0px : rail.width; width: parent.width - self.x;
+        padding: 20px; spacing: 12px;
+        HorizontalLayout {
+            height: 40px;
+            Label { text: "Home"; font-size: 24px; font-weight: 700; horizontal-stretch: 1; }
+            Tool { enabled: root.main-enabled; label: "New conversation"; primary: true; clicked => { root.action("new"); } }
+            Tool { enabled: root.main-enabled; label: "Chats"; clicked => { root.home = false; root.show-rooms = root.compact; } }
+        }
+        Label { text: "Mentions, calls, unread chats and drafts"; color: Theme.muted; }
+        if root.dashboard.length == 0: Label {
+            vertical-stretch: 1; text: root.list-status != "" ? root.list-status : "You’re all caught up"; horizontal-alignment: center;
+        }
+        ListView {
+            vertical-stretch: 1;
+            for room in root.dashboard: Rectangle {
+                height: 72px;
+                Rectangle {
+                    y: 0px; height: 66px; border-radius: 12px;
+                    background: home-hit.has-hover ? Theme.selection : Theme.rail;
+                }
+                accessible-role: button; accessible-label: room.title + ", " + summary.text;
+                accessible-enabled: root.main-enabled;
+                accessible-action-default => { if root.main-enabled { root.select-room(room.token); } }
+                Avatar { x: 12px; y: 13px; initials: room.initials; status: room.status;
+                    photo: root.room-scope.avatars && room.avatar-version != "" ? root.room-photo(room.token, room.avatar-version) : []; }
+                Label { x: 64px; y: 8px; height: 26px; width: parent.width - 90px; text: room.title; font-weight: 600; }
+                summary := Label { x: 64px; y: 34px; height: 22px; width: parent.width - 90px; color: Theme.accent;
+                    private property <string> activity: (room.mention ? "Mentioned you  " : "") + (room.in-call ? "In call  " : "")
+                        + (room.unread > 0 ? room.unread + " unread" : "");
+                    text: (room.draft ? (self.activity == "" ? "Draft" : "Draft · ") : "") + self.activity; }
+                home-hit := TouchArea { mouse-cursor: pointer; clicked => { root.open-room(room.token); } }
+            }
+        }
+    }
+
+    chat := VerticalLayout {
+        visible: root.chat-visible && !root.viewing-image;
+        x: root.compact ? 0px : rail.width;
+        width: parent.width - self.x - (root.docked ? root.side-width : 0px); height: parent.height;
+        padding-left: root.phone ? 8px : 16px; padding-right: root.phone ? 8px : 16px; padding-bottom: 12px;
+        HorizontalLayout {
+            height: keyboard-routing.height < 440px ? 44px : root.phone ? 56px : 72px; spacing: root.phone ? 1px : 4px;
+            if root.compact: Tool {
+                enabled: root.main-enabled; label: "Chats";
+                icon: root.phone ? @image-url("../../resources/icons/back.svg") : root.no-icon;
+                clicked => { root.show-rooms = true; }
+            }
+            if root.active != "" && !root.phone: Rectangle {
+                width: 50px;
+                Avatar {
+                    x: 0px; initials: root.room-view.initials; status: root.room-view.status;
+                    photo: root.room-scope.avatars && root.room-scope.avatar-version != ""
+                        ? root.room-photo(root.active, root.room-scope.avatar-version) : [];
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1; alignment: center;
+                Label { text: root.heading == "" ? "Talk Native" : root.heading; font-size: root.phone ? 17px : 19px; font-weight: 600; }
+                if keyboard-routing.height >= 440px && root.active != "": Label {
+                    text: root.subtitle;
+                    font-size: Theme.small; color: Theme.muted;
+                }
+            }
+            if root.active != "": Tool {
+                enabled: root.main-enabled && root.room-scope.media-ready; label: "Search";
+                icon: root.phone ? @image-url("../../resources/icons/search.svg") : root.no-icon;
+                clicked => { root.action("search"); }
+            }
+            if root.can-call && !root.call-open: VerticalLayout {
+                alignment: center;
+                Tool {
+                    enabled: root.main-enabled;
+                    height: 36px; primary: root.in-call;
+                    min-width: root.phone ? 40px : root.compact ? 53px : 86px;
+                    icon: root.phone ? @image-url("../../resources/icons/video.svg") : root.no-icon;
+                    label: root.in-call ? (root.compact ? "Join" : "Join call") : "Call";
+                    clicked => { root.action("call"); }
+                }
+            }
+            if root.active != "": VerticalLayout {
+                alignment: center;
+                Tool {
+                    enabled: root.main-enabled && (root.docked || root.room-scope.media-ready);
+                    height: 36px; label: "Details"; primary: root.docked;
+                    icon: root.phone ? @image-url("../../resources/icons/more.svg") : root.no-icon;
+                    clicked => { root.action(root.docked ? "close" : "details"); }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.rule; }
+        if root.active != "" && (!root.phone || root.context || root.warm-draft-visible || root.room-view.has-older): HorizontalLayout {
+            height: 34px;
+            if root.warm-draft-visible && root.room-view.editor-hint != "": Label {
+                text: root.room-view.editor-hint; font-size: Theme.small; color: Theme.muted;
+            }
+            if root.warm-draft-visible && root.room-view.retry-settings: Tool {
+                enabled: root.main-enabled; label: "Retry"; clicked => { root.action("refresh"); }
+            }
+            if root.context || root.room-view.has-older: Tool {
+                label: root.context ? "Back to latest" : root.room-view.loading-older ? "Loading earlier…" : "Load earlier";
+                enabled: root.main-enabled && (root.context || (root.room-scope.media-ready && !root.room-view.loading-older));
+                clicked => { root.action(root.context ? "latest" : "older"); }
+            }
+            if !root.context && (root.room-scope.media-ready || root.room-scope.cached) && !root.room-view.has-older
+                && root.messages.length > 0 && timeline.content-y >= -1px: Label {
+                text: "Beginning of chat"; color: Theme.muted; font-size: Theme.small;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: 150px;
+                if !root.context && !root.at-end: Tool {
+                    enabled: root.main-enabled;
+                    x: parent.width - self.width; width: self.min-width; height: parent.height;
+                    primary: root.first-new != "";
+                    label: self.primary ? "New messages ↓" : "Jump to bottom";
+                    clicked => { root.latest(); }
+                }
+            }
+        }
+        timeline-area := Rectangle {
+            clip: true;
+            vertical-stretch: 1;
+            horizontal-stretch: 1;
+            background: transparent;
+            private property <bool> sending: root.show-composer && root.room-view.sending != "";
+            private property <bool> grouped: root.room-view.sending-group == MessageGroup.continued;
+            private property <length> pending-height: self.sending
+                ? pending-row.preferred-height + (self.grouped ? 5px : 13px) : 0px;
+            timeline := ListView {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: max(0px, parent.height - parent.pending-height);
+                scrolled => {
+                    root.note-user-scroll();
+                }
+                for msg[index] in root.messages: row := TouchArea {
+                enabled: root.main-enabled;
+                private property <string> pending: root.poll-details && !root.context ? msg.pending-poll : "";
+                private property <string> reported-anchor: "";
+                private property <length> topcopy: self.y + timeline.content-y;
+                changed topcopy => { self.update-anchor(); }
+                private property <length> hcopy: self.height;
+                changed hcopy => { self.update-anchor(); }
+                private property <string> keycopy: msg.key;
+                changed keycopy => { self.update-anchor(); }
+                private property <int> anchor-tick: root.anchor-tick;
+                changed anchor-tick => { self.update-anchor(); }
+                function update-anchor() {
+                    if root.pin-bottom-pending && index == root.messages.length - 1 {
+                        root.pin-bottom-pending = false;
+                        let target = min(0px, timeline.visible-height - timeline.content-height);
+                        if timeline.content-y != target {
+                            timeline.content-y = target;
+                        }
+                    }
+                    let top = self.y + timeline.content-y;
+                    let leading = msg.key != "" && top <= 0px && top + self.height > 0px;
+                    if root.reveal-requested && root.reveal-id != "" && msg.key == root.reveal-id {
+                        root.reveal-requested = false;
+                        let desired = min(0px, max(1px - self.height, root.reveal-offset));
+                        let next-y = timeline.content-y + desired - top;
+                        if next-y != timeline.content-y {
+                            timeline.content-y = next-y;
+                        }
+                    } else if leading {
+                        root.viewport-anchor-id = msg.key;
+                        root.viewport-anchor-offset = top;
+                        self.reported-anchor = msg.key;
+                    } else if self.reported-anchor != "" {
+                        if root.viewport-anchor-id == self.reported-anchor {
+                            root.viewport-anchor-id = "";
+                            root.viewport-anchor-offset = 0px;
+                        }
+                        self.reported-anchor = "";
+                    }
+                }
+                init => { if self.pending != "" { root.visible-poll(msg.key, self.pending); } }
+                changed pending => { if self.pending != "" { root.visible-poll(msg.key, self.pending); } }
+                private property <bool> bubble: root.phone && !msg.system;
+                private property <bool> receipt: msg.own && msg.key != "" && msg.actionable && !root.context;
+                private property <bool> seen: self.receipt && root.seen-id != "" && root.seen-through(msg.key, root.seen-id);
+                height: stack.preferred-height + (self.bubble ? (msg.grouped ? 4px : 8px) : msg.grouped ? 5px : 13px);
+                Rectangle {
+                    background: msg.key != "" && msg.key == root.focus-id ? Theme.selection : parent.has-hover ? Theme.rail : transparent;
+                    border-radius: 8px;
+                }
+                accessible-role: list-item;
+                accessible-label: msg.author + " " + msg.body;
+                accessible-enabled: root.main-enabled;
+                accessible-action-default => { if root.main-enabled { root.message(msg.key); } }
+                clicked => { root.message(msg.key); }
+                scroll-event(event) => { root.user-activity(); return reject; }
+                pointer-event(event) => {
+                    root.user-activity();
+                    if event.kind == PointerEventKind.up && event.button == PointerEventButton.right {
+                        root.message(msg.key);
+                    }
+                }
+                stack := VerticalLayout {
+                    private property <bool> actions: !root.phone && parent.has-hover && msg.actionable
+                        && (root.writable || root.can-react) && !root.modal && !Preferences.open;
+                    x: root.phone ? 0px : 8px; y: 2px; width: root.phone ? parent.width - 4px : parent.width - 16px - Theme.scroll-gutter;
+                    // Day and unread labels must not stretch into the gap below a post.
+                    height: self.preferred-height;
+                    spacing: 3px;
+                    if msg.day != "": Label { text: msg.day; color: Theme.muted; horizontal-alignment: center; font-size: Theme.small; }
+                    if msg.unread: Label { text: "New messages"; color: Theme.accent; horizontal-alignment: center; }
+                    Rectangle {
+                        height: message-content.preferred-height;
+                        // Size short bubbles to their contents, leaving a small
+                        // opposite margin even on long lines and attachment cards.
+                        Rectangle {
+                            width: row.bubble ? min(parent.width * 0.9, msg.cards.length > 0 || msg.quote != "" || msg.reactions.length > 0
+                                ? parent.width : max(88px, message-content.preferred-width)) : parent.width;
+                            x: row.bubble && msg.own ? parent.width - self.width : 0px;
+                            background: row.bubble ? (msg.own ? Theme.selection : Theme.rail) : transparent;
+                            border-radius: 14px;
+                            message-content := HorizontalLayout {
+                        spacing: 12px;
+                        padding-left: row.bubble ? 11px : 0px; padding-right: row.bubble ? 11px : 0px;
+                        padding-top: row.bubble ? 7px : 0px; padding-bottom: row.bubble ? 5px : 0px;
+                        if !msg.system && !root.phone: Rectangle {
+                            width: 40px;
+                            min-height: msg.grouped ? 0px : 40px;
+                            if !msg.grouped: Avatar {
+                                y: 0px; initials: msg.initials; own: msg.own;
+                                photo: root.show-media || (root.room-scope.cached && root.chat-visible && !root.context)
+                                    ? root.message-photo(root.room-scope.target, root.room-scope.avatar-version, msg.key, "") : [];
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            if !msg.grouped && !msg.system && !(root.phone && msg.own): Label {
+                                text: msg.author; font-weight: 600; color: root.phone ? Theme.accent : Theme.ink;
+                            }
+                            if msg.quote != "": Rectangle {
+                                height: 28px; background: quote-touch.has-hover ? Theme.selection : Theme.rail;
+                                accessible-role: button;
+                                accessible-label: "Go to quoted message " + msg.quote;
+                                accessible-enabled: quote-touch.enabled;
+                                accessible-action-default => { if quote-touch.enabled { root.activate(msg.key, "quote", ""); } }
+                                Rectangle { x: 0px; width: 3px; background: Theme.accent; }
+                                Label { x: 9px; width: parent.width - 16px; text: msg.quote; color: Theme.muted; font-size: Theme.small; }
+                                quote-touch := TouchArea {
+                                    enabled: root.can-pick && msg.quote-key != "";
+                                    mouse-cursor: pointer;
+                                    clicked => { root.activate(msg.key, "quote", ""); }
+                                }
+                            }
+                            if msg.body != "": StyledText {
+                                text: root.render-body(msg.body);
+                                default-color: msg.system ? Theme.muted : Theme.ink;
+                                horizontal-alignment: msg.system ? center : left;
+                                selectable: true;
+                                link-color: Theme.accent;
+                                link-clicked(url) => {
+                                    if root.native-host { root.activate(msg.key, "link", url); }
+                                }
+                            }
+                            for card[index] in msg.cards: Rectangle {
+                                private property <bool> file: card.kind == "file" || card.kind == "preview" || card.kind == "video";
+                                private property <bool> automatic: Preferences.inline-images && root.room-scope.automatic-previews && index < 4;
+                                private property <bool> inline: !root.context && (card.kind == "preview" || card.kind == "video") && self.automatic;
+                                private property <[image]> photo: self.inline && root.show-media
+                                    ? root.message-photo(root.room-scope.target, root.room-scope.avatar-version, msg.key, card.key) : [];
+                                private property <bool> loaded: self.photo.length > 0 && self.photo[0].width > 0;
+                                private property <bool> failed: self.photo.length > 0 && !self.loaded;
+                                private property <bool> missing-image: self.failed && card.kind == "preview";
+                                private property <string> action-kind: self.missing-image ? "view-image" : card.kind;
+                                private property <string> action-label: root.context && (self.file || (card.kind == "poll" && msg.pending-poll != "")) ? ""
+                                    : card.kind == "video" ? "Play" : card.kind == "file" ? "Open ↗" : card.kind != "preview" ? card.hint
+                                    : !root.show-media ? "" : self.failed ? "View"
+                                    : self.inline ? "Enlarge" : "Preview";
+                                height: !self.file ? 40px : !self.inline || self.failed ? 56px : 228px;
+                                background: card-touch.has-hover || card.selected ? Theme.selection : Theme.rail;
+                                border-radius: 8px; border-width: 1px;
+                                border-color: card.selected ? Theme.accent : Theme.rule;
+                                accessible-role: button;
+                                accessible-label: card.title + " " + (file ? (missing-image ? "Preview unavailable" : card.hint) + " " : "") + action-label;
+                                accessible-enabled: card-touch.enabled;
+                                accessible-action-default => { if card-touch.enabled { root.activate(msg.key, action-kind, card.key); } }
+                                if loaded: Image {
+                                    x: 10px; y: 56px; width: parent.width - 20px; height: parent.height - 66px;
+                                    source: parent.photo[0]; image-fit: contain;
+                                    if card.kind == "video": Rectangle {
+                                        width: 42px; height: 42px; border-radius: 21px; background: #101923b3;
+                                        Image { width: 19px; height: 19px; colorize: white; source: @image-url("../../resources/icons/play.svg"); }
+                                    }
+                                }
+                                if inline && photo.length == 0: Label {
+                                    y: 56px; height: parent.height - 66px; horizontal-alignment: center;
+                                    color: Theme.muted; font-size: Theme.small;
+                                    text: card.kind == "video" ? "Loading video preview…" : "Loading image…";
+                                }
+                                card-touch := TouchArea {
+                                    enabled: root.can-pick && !root.context;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.activate(msg.key, action-kind, card.key); }
+                                }
+                                HorizontalLayout {
+                                    y: 0px; height: file ? 56px : 40px;
+                                    padding-left: 12px; padding-right: 12px; spacing: 10px;
+                                    if card.kind == "option": Label {
+                                        text: card.selected ? "✓" : "○"; width: 18px; color: Theme.accent;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center; horizontal-stretch: 1;
+                                        Label { text: card.title; font-weight: card.kind == "option" ? 400 : 600; }
+                                        if file: Label { text: missing-image ? "No thumbnail" : card.hint; color: Theme.muted; font-size: Theme.small; }
+                                    }
+                                    if missing-image: Tool {
+                                        enabled: root.main-enabled;
+                                        label: "Retry"; accessible-label: "Retry thumbnail";
+                                        clicked => { root.activate(msg.key, "preview", card.key); }
+                                    }
+                                    Label {
+                                        text: action-label;
+                                        color: Theme.accent; font-size: Theme.small; horizontal-alignment: right;
+                                    }
+                                }
+                            }
+                            if msg.reactions.length > 0: HorizontalLayout {
+                                height: 30px; spacing: 5px;
+                                for reaction in msg.reactions: Rectangle {
+                                    min-width: 0px;
+                                    preferred-width: min(74px, chip.preferred-width + 16px);
+                                    horizontal-stretch: 0;
+                                    border-radius: 14px;
+                                    border-width: 1px; border-color: reaction.selected ? Theme.accent : Theme.rule;
+                                    background: reaction.selected || chip-touch.has-hover ? Theme.selection : Theme.rail;
+                                    accessible-role: button;
+                                    accessible-label: !chip-touch.enabled ? reaction.title
+                                        : reaction.kind == "more" ? "More reactions"
+                                        : (reaction.selected ? "Remove reaction " : "React with ") + reaction.title;
+                                    accessible-enabled: chip-touch.enabled;
+                                    accessible-action-default => { if chip-touch.enabled { root.activate(msg.key, reaction.kind, reaction.key); } }
+                                    chip := Label {
+                                        text: reaction.title; horizontal-alignment: center;
+                                        color: reaction.selected ? Theme.accent : Theme.ink; font-size: Theme.small;
+                                    }
+                                    chip-touch := TouchArea {
+                                        enabled: root.can-pick && (root.can-react || (reaction.kind == "more" && !root.context));
+                                        mouse-cursor: pointer;
+                                        clicked => { root.activate(msg.key, reaction.kind, reaction.key); }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if row.bubble: HorizontalLayout {
+                                spacing: 4px; alignment: end;
+                                Label { text: msg.stamp; color: Theme.muted; font-size: Theme.small; }
+                                if row.receipt: Receipt { seen: row.seen; }
+                            }
+                        }
+                        if !root.phone: VerticalLayout {
+                            width: 72px; alignment: start;
+                            Rectangle {
+                                height: 24px;
+                                if !stack.actions: HorizontalLayout {
+                                    alignment: end; spacing: 4px;
+                                    Label { color: Theme.muted; text: msg.stamp; font-size: Theme.small; }
+                                    // Incoming and outgoing clocks share a right edge.
+                                    Rectangle {
+                                        width: 19px;
+                                        if row.receipt: Receipt { seen: row.seen; }
+                                    }
+                                }
+                                if stack.actions: HorizontalLayout {
+                                    alignment: end;
+                                    if msg.replyable && root.writable: RowAction {
+                                        label: "Reply"; icon: @image-url("../../resources/icons/reply.svg");
+                                        clicked => { root.activate(msg.key, "reply", ""); }
+                                    }
+                                    if (msg.editable && root.writable) || root.can-react: RowAction {
+                                        private property <bool> edit: msg.editable && root.writable;
+                                        label: edit ? "Edit" : "React";
+                                        icon: edit ? @image-url("../../resources/icons/edit.svg") : @image-url("../../resources/icons/smile.svg");
+                                        clicked => {
+                                            if self.edit { root.activate(msg.key, "edit", ""); }
+                                            else { root.show-reactions(msg.key, self.absolute-position.y); }
+                                        }
+                                    }
+                                    RowAction {
+                                        label: "More actions"; icon: @image-url("../../resources/icons/more.svg");
+                                        clicked => { root.message(msg.key); }
+                                    }
+                                }
+                            }
+                        }
+                        }
+                        }
+                    }
+                }
+            }
+            }
+            if root.active == "" && root.native-host: VerticalLayout {
+                alignment: center; spacing: 12px;
+                Label {
+                    horizontal-alignment: center; font-size: 19px; font-weight: 600;
+                    text: root.list-status != "" ? root.list-status : root.rooms.length == 0
+                        && root.query == "" && root.filter-index == 0 ? "Start a conversation" : "Choose a conversation";
+                }
+                HorizontalLayout {
+                    alignment: center; spacing: 8px;
+                    if root.account == "": Tool {
+                        primary: true; enabled: root.main-enabled; label: "Sign in"; clicked => { Preferences.open = true; }
+                    }
+                    if root.room-view.list-state == ListState.failed || root.room-view.retry-settings: Tool {
+                        primary: true; enabled: root.main-enabled; label: "Try again"; clicked => { root.action("refresh"); }
+                    }
+                    if root.list-status == "" && root.rooms.length > 0: Tool {
+                        enabled: root.main-enabled; label: "Search conversations"; clicked => { root.focus-search(); }
+                    }
+                    if root.list-status == "" && root.room-view.participants: Tool {
+                        enabled: root.main-enabled; primary: true; label: "New conversation"; clicked => { root.action("new"); }
+                    }
+                }
+            }
+            // Follow the last message in a short chat. In a full chat the
+            // list makes room for this row just above the composer.
+            pending-row := VerticalLayout {
+                visible: timeline-area.sending;
+                x: 8px; y: min(timeline.height, timeline.content-height) + 2px;
+                width: parent.width - 16px - Theme.scroll-gutter;
+                height: self.preferred-height; spacing: 3px;
+                if timeline-area.sending && root.room-view.sending-group == MessageGroup.new-day: Label {
+                    text: "Today"; color: Theme.muted; horizontal-alignment: center; font-size: Theme.small;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    if !root.phone: Rectangle {
+                        width: 40px;
+                        min-height: timeline-area.grouped ? 0px : 40px;
+                        if !timeline-area.grouped: Avatar {
+                            y: 0px; own: true; initials: root.account-initials; photo: root.account-photo;
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 3px;
+                        if root.phone || !timeline-area.grouped: Label { text: "Sending…"; color: Theme.accent; font-weight: 600; }
+                        if timeline-area.sending: StyledText {
+                            text: root.render-body(root.room-view.sending); default-color: Theme.ink;
+                            horizontal-alignment: left; link-color: Theme.accent; max-lines: 3;
+                        }
+                    }
+                    if !root.phone: VerticalLayout {
+                        width: 72px; alignment: start;
+                        Rectangle {
+                            height: 24px;
+                            if timeline-area.grouped: Label {
+                                text: "Sending…"; color: Theme.accent; font-size: Theme.small; horizontal-alignment: right;
+                            }
+                        }
+                    }
+                }
+            }
+            if !root.context && !timeline-area.sending && root.messages.length == 0
+                && (root.room-scope.media-ready || root.room-scope.cached) && !root.room-view.has-older: Label {
+                text: "No messages yet"; color: Theme.muted; horizontal-alignment: center;
+            }
+            if root.phone && !root.at-end && !root.context && !root.room-view.has-older && !root.warm-draft-visible: Tool {
+                x: parent.width - self.width - 14px; y: parent.height - self.height - (root.show-format ? 42px : 6px);
+                width: self.min-width; height: 38px; primary: true; enabled: root.main-enabled;
+                label: root.first-new != "" ? "New messages ↓" : "Jump to bottom"; clicked => { root.latest(); }
+            }
+            scrollbar-intent := TouchArea {
+                x: parent.width - 14px;
+                y: 0px;
+                width: 14px;
+                height: parent.height;
+                enabled: root.restore-active || root.reveal-requested || root.pin-bottom-pending;
+                scroll-event(event) => {
+                    root.note-user-scroll();
+                    return reject;
+                }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down {
+                        root.note-user-scroll();
+                    }
+                }
+            }
+        }
+        if root.show-composer: Rectangle { height: 8px; }
+        if root.replying != "" && root.writable: HorizontalLayout {
+            Label { text: root.replying; horizontal-stretch: 1; color: Theme.accent; }
+            Tool { enabled: root.main-enabled; label: "Cancel"; clicked => { root.action("cancel-reply"); } }
+        }
+        if root.show-composer && root.voice-open: VoiceBar {
+            visible: keyboard-routing.enabled && !root.viewing-image && !Preferences.open;
+            mode: root.panel-view.voice; room: root.heading;
+            seconds: root.panel-view.seconds; levels: root.panel-view.levels;
+            discard => { root.action("close"); }
+            stop => { root.action("stop-audio"); }
+            play => { root.choose(0); }
+            send => { root.choose(1); }
+        }
+        if root.blocked-editor: HorizontalLayout {
+            height: root.composer-height; spacing: 8px;
+            Label { horizontal-stretch: 1; horizontal-alignment: center; color: Theme.muted; text: root.editor-hint; wrap: word-wrap; }
+            if root.room-view.retry-settings && root.room-scope.media-ready: Tool {
+                enabled: root.main-enabled; label: "Try again"; clicked => { root.action("refresh"); }
+            }
+        }
+        compose-bar := HorizontalLayout {
+            height: self.visible ? root.composer-height : 0px; spacing: 4px;
+            visible: root.show-composer && !root.voice-open && !root.blocked-editor;
+            ComposerButton {
+                enabled: root.can-pick && (root.attaching || (root.writable && (root.room-view.can-attach || root.room-view.can-poll)));
+                label: root.attaching ? "Cancel transfer" : root.room-view.can-poll
+                    ? (root.room-view.can-attach ? "Add to message" : "Create poll") : "Attach file";
+                icon: root.attaching ? @image-url("../../resources/icons/cancel.svg") : @image-url("../../resources/icons/attach.svg");
+                clicked => {
+                    if root.attaching || !root.room-view.can-poll { root.action("attach"); }
+                    else if !root.room-view.can-attach { root.compose-action(root.room-scope.target, "poll", ""); }
+                    else { root.show-menu(ComposerMenu.add); }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                ComposerButton {
+                    x: 2px;
+                    enabled: root.writable && root.can-pick; label: "Insert emoji"; icon: @image-url("../../resources/icons/smile.svg");
+                    clicked => { root.show-menu(ComposerMenu.emoji); }
+                }
+                ComposerButton {
+                    x: parent.width - self.width - 2px;
+                    enabled: root.writable && root.can-pick; label: "Formatting"; icon: @image-url("../../resources/icons/format.svg");
+                    primary: root.formatting;
+                    clicked => { root.formatting = !root.formatting; root.focus-composer(); }
+                }
+                background: root.writable ? Theme.surface : Theme.rail;
+                border-radius: 9px;
+                border-color: composer.has-focus ? Theme.accent : Theme.rule;
+                border-width: 1px;
+                editor := ScrollView {
+                    visible: root.writable || root.warm-draft-visible;
+                    x: 42px; y: 10px;
+                    width: parent.width - self.x - 42px; height: parent.height - 20px;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, composer.preferred-height);
+                    composer := TextInput {
+                        x: 0px; y: 0px; width: editor.visible-width - (root.phone ? 0px : Theme.scroll-gutter);
+                        // A window switch temporarily clears has-focus. Keep the
+                        // last editor interaction across it. Programmatic focus
+                        // requests clear that evidence before focusing the editor.
+                        changed has-focus => { if self.has-focus { root.desktop-inactive = false; } }
+                        single-line: false;
+                        wrap: word-wrap;
+                        page-height: editor.visible-height;
+                        color: root.writable ? Theme.ink : Theme.muted;
+                        selection-background-color: #026ba8;
+                        selection-foreground-color: white;
+                        // The native popup captures keys and restores focus to
+                        // this editor on Escape. Keep its focus target enabled.
+                        enabled: root.writable && root.can-pick;
+                        accessible-placeholder-text: root.editor-hint;
+                        cursor-position-changed(pos) => {
+                            let line-height = Preferences.large ? 26px : 22px;
+                            editor.content-y = min(0px, max(editor.visible-height - editor.content-height,
+                                clamp(editor.content-y, -pos.y, editor.visible-height - line-height - pos.y)));
+                        }
+                        key-pressed(event) => {
+                            if root.has-preedit || event.modifiers.shift || event.modifiers.alt || event.modifiers.meta {
+                                return reject;
+                            }
+                            if root.spelling && event.text == Key.F7 && !event.modifiers.control {
+                                if !event.repeat { root.shortcut("spelling"); }
+                                return accept;
+                            }
+                            // Android keyboard layouts can emit LF for the Enter key.
+                            // Only key events may submit, never an IME edit or paste.
+                            let enter = event.text == Key.Return || (Preferences.mobile && event.text == "\n");
+                            if root.suggestions.length > 0 {
+                                if !event.modifiers.control && (event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                                    root.selected-mention = mod(root.selected-mention + root.suggestions.length
+                                        + (event.text == Key.UpArrow ? -1 : 1), root.suggestions.length);
+                                    return accept;
+                                }
+                                if enter || (event.text == Key.Tab && !event.modifiers.control) {
+                                    if !event.repeat { root.complete-mention(root.selected-mention); }
+                                    return accept;
+                                }
+                                // Native Escape bubbles to the router for modifier and repeat checks.
+                            }
+                            if event.text == Key.UpArrow && !event.modifiers.control && self.text == "" && root.replying == "" {
+                                if !event.repeat { root.action("edit-last"); }
+                                return accept;
+                            }
+                            if event.modifiers.control && (event.text == "b" || event.text == "i") {
+                                if !event.repeat { root.shortcut(event.text); }
+                                return accept;
+                            }
+                            if enter && (Preferences.enterSends || event.modifiers.control) {
+                                if !event.repeat && root.send-enabled { root.send(root.room-scope.target); }
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+                }
+                if !editor.visible || (composer.text == "" && composer.preedit-text == ""): Text {
+                    x: editor.x + 5px; y: editor.y; height: editor.height; width: editor.width - 6px;
+                    vertical-alignment: center; overflow: elide; text: root.phone && root.writable ? "Message" : root.editor-hint; color: Theme.muted;
+                }
+            }
+            if root.silent-available || root.room-view.can-schedule: ComposerButton {
+                enabled: root.can-pick && root.writable && (root.silent-available || root.send-enabled);
+                label: root.silent ? "Silent delivery" : "Delivery options";
+                primary: root.silent;
+                icon: root.silent ? @image-url("../../resources/icons/bell-off.svg") : @image-url("../../resources/icons/more.svg");
+                clicked => { root.show-menu(ComposerMenu.delivery); }
+            }
+            ComposerButton {
+                enabled: root.can-pick && (root.show-mic ? root.writable && !root.attaching : root.send-enabled);
+                label: root.show-mic ? "Record voice message" : "Send";
+                icon: root.show-mic ? @image-url("../../resources/icons/mic.svg") : @image-url("../../resources/icons/send.svg");
+                primary: self.enabled && !root.show-mic;
+                clicked => {
+                    if root.show-mic { root.action("voice"); }
+                    else { root.send(root.room-scope.target); }
+                }
+            }
+        }
+    }
+
+    if root.show-format && root.can-pick && root.suggestions.length == 0: Dialog {
+        x: chat.x + min(54px, chat.width - self.width - 4px);
+        y: compose-bar.y - self.height;
+        width: root.spelling ? 276px : 238px; height: 38px; border-radius: 10px;
+        HorizontalLayout {
+            padding-left: 4px; spacing: 0px;
+            ComposerButton { enabled: root.can-pick; label: "Bold"; icon: @image-url("../../resources/icons/bold.svg"); clicked => { root.shortcut("b"); } }
+            ComposerButton { enabled: root.can-pick; label: "Italic"; icon: @image-url("../../resources/icons/italic.svg"); clicked => { root.shortcut("i"); } }
+            ComposerButton { enabled: root.can-pick; label: "Strikethrough"; icon: @image-url("../../resources/icons/strike.svg"); clicked => { root.shortcut("strike"); } }
+            ComposerButton { enabled: root.can-pick; label: "Inline code"; icon: @image-url("../../resources/icons/code.svg"); clicked => { root.shortcut("code"); } }
+            ComposerButton { enabled: root.can-pick; label: "Insert link"; icon: @image-url("../../resources/icons/link.svg"); clicked => { root.shortcut("link"); } }
+            if root.spelling: ComposerButton {
+                enabled: root.can-pick && root.cursor != root.anchor;
+                label: "Check spelling (F7)"; icon: @image-url("../../resources/icons/spelling.svg");
+                clicked => { root.shortcut("spelling"); }
+            }
+            Tool { enabled: root.main-enabled; width: 38px; label: "@"; label-size: 17px; clicked => { root.action("mention"); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    tools := ComposerPopup {
+        reacting: root.reaction-key != "";
+        x: self.reacting ? (root.reaction-y == 0px ? chat.x + (chat.width - self.width) / 2 : chat.x + chat.width - self.width - 32px)
+            : root.menu-kind == ComposerMenu.delivery ? chat.x + chat.width - self.width - 58px : chat.x + 16px;
+        y: self.reacting ? (root.reaction-y == 0px ? (parent.height - self.height) / 2
+            : root.reaction-y > self.height + 8px ? root.reaction-y - self.height - 4px : min(parent.height - self.height - 4px, root.reaction-y + 26px))
+            : max(4px, parent.height - compose-bar.height - self.height - 20px);
+        emojis: root.palette;
+        menu: root.menu-kind;
+        allow-silent: root.silent-available;
+        silent: root.silent;
+        schedule: root.room-view.can-schedule && root.send-enabled;
+        picked(command, text, mine) => {
+            if !root.menu-valid { return; }
+            if root.reaction-key != "" { root.react(root.menu-target, root.reaction-key, text, mine); }
+            else { root.compose-action(root.menu-target, command, text); }
+        }
+    }
+
+    if root.suggestions.length > 0 && root.writable && root.can-pick: mentions := Rectangle {
+        private property <length> row-height: Preferences.large ? 56px : 49px;
+        private property <length> bottom: max(0px, min(parent.height - compose-bar.height - 16px,
+            timeline-area.y + timeline-area.height + 4px));
+        private property <int> rows: clamp(floor((bottom - 8px) / row-height), 1, root.suggestions.length);
+        x: chat.x + 16px; y: bottom - self.height;
+        width: min(390px, chat.width - 32px);
+        height: min(rows * row-height + 8px, bottom);
+        border-width: 1px; border-color: Theme.rule; border-radius: 12px;
+        background: Theme.surface;
+        ListView {
+            width: parent.width - 8px; height: max(0px, parent.height - 8px);
+            private property <int> selected: root.selected-mention;
+            changed selected => { self.ensure-row-visible(self.selected, ScrollBehavior.instant); }
+            changed height => { self.ensure-row-visible(self.selected, ScrollBehavior.instant); }
+            for entry[i] in root.suggestions: Rectangle {
+                height: mentions.row-height;
+                accessible-role: list-item;
+                accessible-label: entry.label + ", " + entry.hint;
+                accessible-item-selectable: true;
+                accessible-item-selected: i == root.selected-mention;
+                accessible-action-default => { root.complete-mention(i); }
+                background: mention-hit.has-hover || i == root.selected-mention ? Theme.selection : transparent;
+                border-radius: 8px;
+                VerticalLayout {
+                    padding-left: 12px; padding-right: Theme.scroll-gutter; alignment: center;
+                    Label { text: entry.label; font-weight: 600; }
+                    Label { text: entry.hint; font-size: Theme.small; color: Theme.muted; }
+                }
+                mention-hit := TouchArea { mouse-cursor: pointer; clicked => { root.complete-mention(i); } }
+            }
+        }
+    }
+
+    if root.panel != "" && !root.voice-open: Rectangle {
+        visible: keyboard-routing.enabled && !root.viewing-image && (!Preferences.open || root.docked);
+        x: root.docked ? parent.width - root.side-width : 0px;
+        width: parent.width - self.x;
+        background: root.docked ? transparent : #10243a66;
+        if !root.docked: DismissArea { dismiss => { root.action("close"); } }
+        Dialog {
+            x: root.sidebar ? parent.width - self.width : (parent.width - self.width) / 2;
+            // Keep the search field in place as results appear below it.
+            y: (parent.height - (root.panel-view.message-search
+                ? max(self.height, min(452px, parent.height - 32px)) : self.height)) / 2;
+            width: root.sidebar ? root.side-width : min(474px, parent.width - 32px);
+            height: root.sidebar ? parent.height : min(parent.height - 32px, form.preferred-height);
+            border-radius: root.sidebar ? 0px : 16px;
+            drop-shadow-blur: root.docked ? 0px : 24px;
+            TouchArea {}
+            form := VerticalLayout {
+                padding: 18px; spacing: 10px;
+                HorizontalLayout {
+                    height: root.sidebar ? 48px : 36px; spacing: 10px;
+                    if root.sidebar: Rectangle {
+                        width: 42px;
+                        Avatar {
+                            initials: root.room-view.initials; status: root.room-view.status;
+                            photo: root.room-scope.avatars && root.room-scope.avatar-version != ""
+                                ? root.room-photo(root.active, root.room-scope.avatar-version) : [];
+                        }
+                    }
+                    Label { text: root.sidebar ? root.heading : root.panel; font-size: 20px; font-weight: 650; horizontal-stretch: 1; }
+                    Tool { enabled: !Preferences.open; label: "Close"; clicked => { root.action("close"); } }
+                }
+                if root.panel-view.pasted.length > 0: previews := Rectangle {
+                    height: clamp(keyboard-routing.height - 310px, 48px, 154px);
+                    private property <int> count: root.panel-view.pasted.length;
+                    private property <int> rows: count > 3 && self.height >= 120px ? 2 : 1;
+                    private property <int> columns: max(1, ceil(count / rows));
+                    for photo[i] in root.panel-view.pasted: Rectangle {
+                        x: mod(i, previews.columns) * (self.width + 6px);
+                        y: floor(i / previews.columns) * (self.height + 6px);
+                        width: (previews.width + 6px) / previews.columns - 6px;
+                        height: (previews.height + 6px) / previews.rows - 6px;
+                        background: Theme.rail; border-radius: 8px;
+                        Image {
+                            x: 2px; y: 2px; height: parent.height - 4px;
+                            width: max(0px, parent.width - (previews.count > 1 ? 32px : 4px));
+                            source: photo; image-fit: contain;
+                        }
+                        if previews.count > 1: Rectangle {
+                            x: parent.width - self.width - 2px;
+                            width: 26px; height: 26px; border-radius: 7px;
+                            background: Theme.surface; border-color: Theme.rule; border-width: 1px;
+                            RowAction {
+                                label: "Remove image " + (i + 1);
+                                icon: @image-url("../../resources/icons/cancel.svg");
+                                enabled: !root.paste-pending && !Preferences.open;
+                                clicked => { root.remove-pasted(i); }
+                            }
+                        }
+                    }
+                }
+                if root.sidebar: HorizontalLayout {
+                    height: 36px; spacing: 4px;
+                    Tool { enabled: !Preferences.open; label: "Details"; primary: root.panel-view.section == "details"; clicked => { root.action("details"); } }
+                    if root.room-view.participants: Tool { enabled: !Preferences.open; label: "People"; primary: root.panel-view.section == "participants"; clicked => { root.action("participants"); } }
+                    Tool { enabled: !Preferences.open && root.room-view.permissions-ready; label: "Shared"; primary: root.panel-view.section == "shared"; clicked => { root.action("shared"); } }
+                }
+                if root.panel-view.section == "shared": HorizontalLayout {
+                    height: 36px; spacing: 2px;
+                    for tab in [
+                        { label: "Recent", kind: SharedTab.recent },
+                        { label: "Files", kind: SharedTab.files },
+                        { label: "Media", kind: SharedTab.media },
+                        { label: "More", kind: SharedTab.more }
+                    ]: Tool {
+                        label: tab.label;
+                        enabled: !Preferences.open && root.room-scope.media-ready && root.room-view.permissions-ready;
+                        primary: root.panel-view.shared-tab == tab.kind;
+                        clicked => { root.browse-shared(tab.kind); }
+                    }
+                }
+                if root.sidebar && root.panel-view.section != "details": Label {
+                    height: 26px; text: root.panel; font-weight: 600;
+                }
+                if root.panel-view.message-search: HorizontalLayout {
+                    spacing: 8px; height: 36px;
+                    LineEdit {
+                        placeholder-text: root.prompt;
+                        text <=> root.value;
+                        init => { self.focus(); self.select-all(); self.clear-selection(); }
+                        accepted(_) => { root.submit(); }
+                    }
+                    Button { text: root.panel-view.submit-label; primary: true; clicked => { root.submit(); } }
+                }
+                if root.panel-view.info != "": ScrollView {
+                    height: min(root.height < 400px ? 42px : root.sidebar ? 160px : 96px, details.preferred-height + 4px);
+                    content-width: self.visible-width;
+                    content-height: details.preferred-height;
+                    details := Text {
+                        width: parent.width - Theme.scroll-gutter; text: root.info; color: Theme.muted; wrap: word-wrap; font-size: Theme.small;
+                    }
+                }
+                if root.panel-view.schedule-date.year > 0: SchedulePicker {
+                    compact: root.height < 550px;
+                    day: root.panel-view.schedule-date; clock: root.panel-view.schedule-time;
+                    confirm(value) => { root.value = value; root.submit(); }
+                }
+                if root.prompt != "" && !root.multiline && !root.panel-view.message-search: LineEdit {
+                    init => { if !root.panel-read-only { self.focus(); } }
+                    private property <bool> picking: root.people-search && root.current-choice >= 0;
+                    changed picking => { if self.picking && !self.has-focus { self.focus(); } }
+                    placeholder-text: root.prompt;
+                    text <=> root.value;
+                    input-type: root.panel-view.secret ? password : text;
+                    accepted(_) => { if !root.people-search { root.submit(); } }
+                }
+                if root.multiline: TextEdit {
+                    init => { if !root.panel-read-only { self.focus(); } }
+                    read-only: root.panel-read-only;
+                    text <=> root.value;
+                    height: root.panel-view.thread ? min(450px, root.height * 0.5) : min(130px, root.height * 0.24); wrap: word-wrap;
+                }
+                if root.panel-view.submit-label != "" && !root.panel-view.message-search: HorizontalLayout {
+                    alignment: end;
+                    Button { text: root.panel-view.submit-label; height: 36px; min-width: 104px; primary: true; clicked => { root.submit(); } }
+                }
+                if root.sidebar && root.choices.length == 0: Rectangle { vertical-stretch: 1; }
+                if root.panel-view.choices.length > 0 || root.people-search: ListView {
+                    vertical-stretch: 1;
+                    preferred-height: root.people-search ? 188px : root.panel-view.message-search
+                        ? min(280px, root.panel-view.choices.length * (Preferences.large ? 104px : 84px))
+                        : root.panel-view.wrap-choices ? min(480px, 43px + (root.choices.length - 1) * (Preferences.large ? 84px : 62px))
+                        : min(480px, root.choices.length * 43px + root.panel-view.choice-hints * 19px
+                            + (self.show-previews ? root.panel-view.choice-previews * 16px : 0px));
+                    private property <bool> show-previews: Preferences.inline-images && root.room-scope.automatic-previews;
+                    private property <int> selected: root.current-choice;
+                    changed selected => {
+                        if self.selected >= 0 { self.ensure-row-visible(self.selected, ScrollBehavior.instant); }
+                    }
+                    for item[index] in root.choices: option-row := Rectangle {
+                        private property <bool> thumbnail: item.preview && parent.show-previews;
+                        private property <[image]> photo: thumbnail ? root.shared-photo(index, root.choices) : [];
+                        height: thumbnail ? 78px : max(item.hint == "" ? 43px : 62px, caption.preferred-height + 16px);
+                        if thumbnail: Rectangle {
+                            x: 8px; width: 62px; height: 62px; border-radius: 6px; background: Theme.rail;
+                            if photo.length > 0 && photo[0].width > 0: Image {
+                                width: parent.width; height: parent.height;
+                                source: photo[0]; image-fit: contain;
+                            }
+                            if photo.length == 0 || photo[0].width == 0: Label {
+                                horizontal-alignment: center; color: Theme.muted;
+                                text: photo.length == 0 ? "…" : "View";
+                            }
+                        }
+                        accessible-role: button;
+                        private property <bool> waiting: index == 0 && root.paste-pending && root.panel-view.pasted.length > 0;
+                        opacity: self.waiting ? 0.55 : 1;
+                        accessible-label: item.label + " " + item.hint;
+                        accessible-enabled: !Preferences.open && !self.waiting;
+                        accessible-action-default => { if self.accessible-enabled { root.choose(index); } }
+                        background: hit.has-hover || root.current-choice == index ? Theme.selection : transparent;
+                        border-radius: 9px;
+                        if index > 0 && !hit.has-hover && root.current-choice != index: Rectangle {
+                            x: 10px; y: 0px; width: parent.width - 20px; height: 1px; background: Theme.rule;
+                        }
+                        caption := VerticalLayout {
+                            alignment: center; padding-left: thumbnail ? 80px : 10px; padding-right: 10px + Theme.scroll-gutter; spacing: 2px;
+                            Label {
+                                text: option-row.waiting ? "Preparing image…" : item.label; font-weight: item.hint == "" ? 450 : 600;
+                                wrap: root.panel-view.wrap-choices || root.panel-view.search-term != "" ? word-wrap : no-wrap;
+                                color: item.danger ? (Preferences.dark ? #ff9797 : #b32731) : Theme.ink;
+                            }
+                            if item.hint != "": Label {
+                                text: item.hint; font-size: Theme.small; color: Theme.muted;
+                                wrap: root.people-search ? char-wrap : no-wrap;
+                                overflow: root.people-search ? clip : elide;
+                            }
+                        }
+                        hit := TouchArea { enabled: !parent.waiting; mouse-cursor: pointer; clicked => { root.choose(index); } }
+                    }
+                }
+            }
+        }
+    }
+    if Preferences.open: SettingsPane {
+        shortcuts <=> root.shortcuts;
+        visible: keyboard-routing.enabled && !root.viewing-image;
+        quit-app => { root.quit-app(); }
+        dismissed => {
+            Preferences.open = false;
+            if root.native-host {
+                keyboard-routing.focus();
+                root.desktop-inactive = false;
+                root.router-active = true;
+            }
+        }
+    }
+    // Overlay the current conversation without moving messages or the editor.
+    if root.file-drop-target != "" && root.file-drop-target == root.room-scope.target
+        && root.can-pick && !root.modal && root.writable && !root.attaching: Rectangle {
+        x: chat.x + 6px; y: 6px; width: chat.width - 12px; height: chat.height - 12px;
+        border-width: 2px; border-color: Theme.accent; border-radius: 12px;
+        background: #0077b60d;
+        Rectangle {
+            width: min(parent.width - 32px, drop-label.preferred-width + 66px);
+            height: 48px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            background: Theme.surface; border-color: Theme.accent; border-width: 1px; border-radius: 12px;
+            drop-shadow-blur: 16px; drop-shadow-color: #12233533; drop-shadow-offset-y: 4px;
+            Image { x: 16px; y: 14px; width: 20px; height: 20px;
+                source: @image-url("../../resources/icons/attach.svg"); colorize: Theme.accent; }
+            drop-label := Label {
+                x: 44px; width: parent.width - 60px; height: parent.height;
+                text: "Drop one file in " + root.heading; color: Theme.accent; font-weight: 600;
+            }
+        }
+    }
+    if root.notice != "": Rectangle {
+        private property <bool> over-chat: chat.visible && root.main-enabled;
+        x: over-chat ? chat.x + (chat.width - self.width) / 2 : (parent.width - self.width) / 2;
+        y: max(8px, (over-chat ? timeline-area.y + timeline-area.height - (root.show-format ? 42px : 4px)
+            : parent.height - (rail.visible && root.main-enabled ? 76px : 20px)) - self.height);
+        width: min(toast.preferred-width + 32px, (over-chat ? chat.width : parent.width) - 48px, 620px);
+        height: toast.preferred-height + 24px;
+        background: #25364b; border-radius: 12px;
+        toast := Text { x: 12px; width: parent.width - 24px; color: white; text: root.notice; wrap: word-wrap; }
+        TouchArea {
+            clicked => {
+                if root.native-host { root.dismiss-notice(); }
+                else { root.action("dismiss"); }
+            }
+        }
+    }
+    viewer := MediaViewer {
+        visible: root.viewing-image;
+        photo: root.preview-photo; fallback: root.preview-fallback; playback: root.playback;
+        action(command) => { root.action(command); }
+        seek(seconds) => { root.seek-video(seconds); }
+    }
+    } // keyboard-routing
+    if root.call-open: CallStage {
+        // Keep the mini toolbar clickable for a quick mute or hangup, but
+        // don't let Tab escape the dialog into the call controls.
+        keyboard-enabled: !root.call-mini || root.main-enabled;
+        x: root.safe-area-insets.left;
+        y: root.safe-area-insets.top;
+        width: max(0px, root.width - self.x - root.safe-area-insets.right);
+        height: root.call-mini ? 48px : max(0px, root.height - self.y - root.safe-area-insets.bottom);
+        view: root.call-view; tiles: root.call-tiles; local: root.local-video; mini: root.call-mini;
+        hidden <=> root.call-preview-hidden;
+        noise <=> root.call-noise; echo <=> root.call-echo; gain <=> root.call-gain;
+        speaker: root.call-speaker; mirrored <=> root.mirror-camera; selected <=> root.call-focus; fullscreen: root.call-fullscreen;
+        init => { root.call-main = self.main; }
+        changed main => { root.call-main = self.main; }
+        speaker-index <=> root.speaker-index; mic-level: root.mic-level;
+        camera-index <=> root.camera-index; mic-index <=> root.mic-index;
+        camera <=> root.call-camera; mic <=> root.call-mic; agreed <=> root.call-consent; silent <=> root.call-silent;
+        action(command) => { root.call-action(command); }
+    }
+    if root.incoming-caller != "": Rectangle {
+        background: #16263888;
+        TouchArea { }
+        IncomingCard {
+            width: min(parent.width - 24px, 360px);
+            height: min(parent.height, 282px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            caller: root.incoming-caller;
+            initials: root.incoming-initials;
+            respond(answer) => { root.respond-incoming(answer); }
+        }
+    }
+}

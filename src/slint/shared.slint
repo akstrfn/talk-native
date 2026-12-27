@@ -1,0 +1,217 @@
+import { Palette } from "std-widgets.slint";
+
+export struct SavedAccount {
+    key: string,
+    label: string,
+}
+
+export global Preferences {
+    in-out property <bool> open;
+    in property <bool> offline;
+    in property <bool> temporary;
+    // Palette.color-scheme is the single source of the effective theme:
+    // apply-theme-mode sets it explicitly for Light/Dark, while
+    // System leaves it unknown. Slint exposes no public resolved dark flag
+    // (Palette.dark-color-scheme is not public), so when unknown derive dark
+    // from the reactive Fluent Palette.background: an RGB mean below the
+    // midpoint 128 is dark. This follows later system palette changes instead
+    // of freezing the value at selection time.
+    out property <bool> dark:
+        Palette.color-scheme == ColorScheme.dark ? true
+        : Palette.color-scheme == ColorScheme.light ? false
+        : (Palette.background.red + Palette.background.green + Palette.background.blue) / 3 < 128;
+    in-out property <bool> large;
+    out property <int> zoom: 100;
+    callback zoom-changed(int);
+    callback save-zoom(int);
+    public function set-zoom(percent: int) {
+        if !self.profile-ready { return; }
+        let next = clamp(percent, 60, 200);
+        if next != self.zoom {
+            self.zoom = next;
+            self.zoom-changed(next);
+            self.save-zoom(next);
+        }
+    }
+    public function step-zoom(steps: int) {
+        self.set-zoom(self.zoom + 10 * steps);
+    }
+    in-out property <bool> contrast;
+    in-out property <bool> enterSends;
+    in-out property <bool> inline-images: true;
+    public function apply-theme-mode(mode: int) {
+        self.theme = clamp(mode, 0, 2);
+        Palette.color-scheme = self.theme == 0 ? ColorScheme.unknown
+            : self.theme == 2 ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    in-out property <int> theme;
+    in-out property <bool> tray-available;
+    in-out property <bool> close-to-tray;
+    in-out property <bool> startup;
+    in-out property <bool> background-launch;
+    in-out property <bool> monochrome;
+    in-out property <bool> notifications;
+    in-out property <bool> previews;
+    in-out property <bool> message-sound;
+    in-out property <bool> call-sound: true;
+    in property <bool> native-calls;
+    in property <bool> mobile;
+    // A hardware Back on Android can deliver both the native key and a
+    // predictive Back callback before either release. Focus can move to
+    // another layer during the first press, so remember it across scopes.
+    in-out property <bool> back-down;
+    public function duplicate-back(event: KeyEvent) -> bool {
+        if !self.mobile || event.text != Key.Back { return false; }
+        if self.back-down || event.repeat { return true; }
+        self.back-down = true;
+        return false;
+    }
+    public function release-back(event: KeyEvent) -> EventResult {
+        if !self.mobile || event.text != Key.Back { return reject; }
+        self.back-down = false;
+        return accept;
+    }
+    callback choose-theme(int);
+    callback set-large(bool);
+    callback set-contrast(bool);
+    callback set-enter-sends(bool);
+    callback set-inline-images(bool);
+    callback set-close-to-tray(bool);
+    callback set-startup(bool);
+    callback set-background-launch(bool);
+    callback set-monochrome(bool);
+    callback set-notifications(bool);
+    callback set-previews(bool);
+    callback set-message-sound(bool);
+    callback set-call-sound(bool);
+
+    in-out property <[SavedAccount]> accounts;
+    in-out property <string> active-id;
+    in-out property <string> problem;
+    in-out property <bool> rejected;
+    in-out property <bool> session-only;
+    in property <bool> profile-loading;
+    in property <bool> profile-unavailable;
+    out property <bool> profile-ready: !self.profile-loading && !self.profile-unavailable;
+    in-out property <string> server;
+    in property <string> account-progress;
+    out property <bool> connecting: self.account-progress != "";
+    in-out property <string> login-error;
+    callback login();
+    callback retry();
+    callback switch-account(string);
+    callback logout(string) -> bool;
+
+    in-out property <bool> has-receipts;
+    in-out property <bool> receipts;
+    in-out property <bool> has-typing;
+    in-out property <bool> typing;
+    in-out property <bool> has-folder;
+    in-out property <string> folder;
+    in-out property <string> folder-draft;
+    changed open => { if !self.open { self.folder-draft = self.folder; } }
+    in-out property <bool> saving;
+    in-out property <string> save-error;
+    callback set-receipts(bool);
+    callback set-typing(bool);
+    callback save-folder(string);
+}
+
+export global Theme {
+    pure public function clock(seconds: float) -> string {
+        let h = floor(seconds / 3600);
+        let m = mod(floor(seconds / 60), 60);
+        let s = mod(floor(seconds), 60);
+        return (h > 0 ? h + ":" + (m < 10 ? "0" : "") : "") + m + ":" + (s < 10 ? "0" : "") + s;
+    }
+    // Fluent scrollbars overlay the right edge of their viewport.
+    out property <length> scroll-gutter: 14px;
+    out property <length> back-gutter: Preferences.mobile ? 24px : 0px;
+    out property <color> surface: Preferences.dark ? #181c21 : #fff;
+    out property <color> rail: Preferences.dark ? #222932 : #f3f6fa;
+    out property <color> accent: Preferences.dark ? #84caff : #006ba6;
+    out property <color> ink: Preferences.dark ? #fafbfc : #142536;
+    out property <color> muted: Preferences.contrast ? ink : Preferences.dark ? #bdcad9 : #52677b;
+    out property <color> selection: Preferences.dark ? #234767 : #d8edff;
+    out property <color> rule: Preferences.contrast ? muted : Preferences.dark ? #424f5d : #dce5ed;
+    out property <length> small: Preferences.large ? 15px : 13px;
+}
+
+// Android may cancel the initial touch of a system Back gesture. Slint
+// 1.19.1 still delivers a click for a cancelled single touch. Leave the
+// outer edges of a full-width backdrop to the system so the gesture
+// cannot dismiss this layer and then the one below it.
+export component DismissArea inherits TouchArea {
+    callback dismiss();
+    clicked => {
+        if Theme.back-gutter == 0px || (self.pressed-x >= Theme.back-gutter && self.pressed-x < self.width - Theme.back-gutter) {
+            root.dismiss();
+        }
+    }
+}
+
+export component Label inherits Text {
+    color: Theme.ink;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+export component Tool inherits Rectangle {
+    out property <bool> focused: keys.has-focus;
+    in property <bool> keyboard-enabled: true;
+    in property <bool> content-only;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-enabled: root.enabled;
+    in property <string> label;
+    callback clicked();
+    in property <image> icon;
+    in property <length> label-size: Theme.small;
+    private property <bool> graphical: root.icon.width > 0;
+    min-width: graphical || content-only ? 34px : caption.preferred-width + 20px;
+    min-height: 34px;
+    border-radius: 8px;
+    background: root.content-only ? (touch.has-hover || keys.has-focus ? #5599bb30 : transparent) : root.primary ? (touch.has-hover || keys.has-focus ? #005787 : #006ba6)
+        : touch.has-hover || keys.has-focus ? Theme.selection : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: root.enabled && root.keyboard-enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                if !event.repeat { root.clicked(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if root.graphical: Image {
+        width: 21px; height: 21px; source: root.icon;
+        colorize: root.primary ? white : Theme.accent;
+    }
+    caption := Label {
+        width: parent.width;
+        visible: !root.graphical && !root.content-only;
+        text: root.label;
+        font-size: root.label-size;
+        horizontal-alignment: center;
+        color: root.primary ? white : Theme.accent;
+        font-weight: 600;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if root.graphical && root.enabled: Tooltip { text: @markdown("\{root.label}"); }
+}
+
+export component Dialog inherits Rectangle {
+    background: Theme.surface;
+    border-radius: 16px;
+    border-color: Theme.rule;
+    border-width: Preferences.contrast ? 2px : 1px;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-color: #12233533;
+}

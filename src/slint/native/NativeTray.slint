@@ -1,0 +1,23 @@
+// Shared native tray for Linux and Windows.
+// A production host sets unread-count from its unread total; this component only
+// renders the tray and emits the user intents.
+export component NativeTray inherits SystemTrayIcon {
+    in-out property <int> unread-count: 0;
+
+    in property <bool> symbolic;
+    icon: root.symbolic ? @image-url("../../../resources/nextcloud-talk-symbolic.svg")
+        : @image-url("../../../resources/nextcloud-talk-slint.svg");
+    tooltip: unread-count > 0 ? unread-count + " unread messages" : "No unread messages";
+    title: "Talk Native";
+
+    callback show-window();
+    callback quit-app();
+
+    // Public primary activation (left click) is the same intent as the menu item.
+    clicked => { root.show-window(); }
+
+    Menu {
+        MenuItem { title: "Show window"; activated => { root.show-window(); } }
+        MenuItem { title: "Quit"; activated => { root.quit-app(); } }
+    }
+}

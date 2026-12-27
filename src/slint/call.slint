@@ -1,0 +1,706 @@
+import { CheckBox, ComboBox, ScrollView } from "std-widgets.slint";
+import { Theme, Dialog, Tool, Label, Preferences } from "shared.slint";
+
+enum LayoutMode { auto-view, grid, speaker }
+export enum SoundTest { idle, playing, played, failed }
+export struct CallMetric { label: string, value: string }
+export struct CallView {
+    quality: [CallMetric],
+    cameras: [string], microphones: [string], speakers: [string], loading: bool,
+    camera-error: bool, mic-error: bool, mic-ready: bool, sound: SoundTest,
+    camera-missing: bool, mic-missing: bool,
+    can-silence: bool, can-end: bool, can-mute: bool, can-record: bool, changing: bool, meeting-note: string,
+    can-share: bool, sharing: bool, share-note: string,
+    gestures: bool, can-raise: bool, raised: bool, reactions: [string], reaction: string,
+    title: string, status: string, live: bool, joining: bool,
+    mic: bool, camera: bool, consent: bool, recording: bool, conflict: bool,
+}
+export struct Tile { session: string, raised: bool, reaction: string, screen: bool, name: string, frame: image, muted: bool, connecting: bool }
+
+component Device inherits Rectangle {
+    in property <bool> on;
+    in property <bool> camera;
+    in property <bool> small;
+    in property <bool> enabled: true;
+    in property <bool> keyboard-enabled: true;
+    callback toggle();
+    width: small ? 40px : 124px;
+    height: 38px; border-radius: 10px;
+    background: root.on ? Theme.selection : Theme.rail;
+    Image {
+        x: root.small ? 10px : 12px; width: 20px; height: 20px;
+        colorize: root.on ? Theme.accent : Theme.muted;
+        source: root.camera
+            ? (root.on ? @image-url("../../resources/icons/video.svg") : @image-url("../../resources/icons/video-off.svg"))
+            : (root.on ? @image-url("../../resources/icons/mic.svg") : @image-url("../../resources/icons/mic-off.svg"));
+    }
+    if !root.small: Label {
+        x: 38px; width: parent.width - 40px; font-size: Theme.small; font-weight: 600;
+        text: (root.camera ? "Camera" : "Mic") + (root.on ? " on" : " off");
+    }
+    Tool {
+        label: (root.on ? "Turn off " : "Turn on ") + (root.camera ? "camera" : "microphone");
+        content-only: true; enabled: root.enabled; keyboard-enabled: root.keyboard-enabled;
+        clicked => { root.toggle(); }
+    }
+}
+
+component MirrorButton inherits Tool {
+    in-out property <bool> mirrored;
+    label: mirrored ? "Stop mirroring my video" : "Mirror my video";
+    primary: mirrored; icon: @image-url("../../resources/icons/mirror.svg");
+    clicked => { root.mirrored = !root.mirrored; }
+}
+
+component VideoTile inherits Rectangle {
+    in property <string> action;
+    in property <bool> presentation;
+    private property <float> zoom: 1;
+    private property <length> pan-x;
+    private property <length> pan-y;
+    changed presentation => { zoom = 1; pan-x = 0px; pan-y = 0px; }
+    function magnify(factor: float, px: length, py: length) {
+        let next = clamp(root.zoom * factor, 1, 4);
+        root.pan-x = clamp(px - (px - root.pan-x) * next / root.zoom, root.width * (1 - next), 0px);
+        root.pan-y = clamp(py - (py - root.pan-y) * next / root.zoom, root.height * (1 - next), 0px);
+        root.zoom = next;
+    }
+    callback select();
+    in property <Tile> tile;
+    private property <bool> waiting: tile.connecting && tile.frame.width == 0;
+    accessible-role: button;
+    accessible-label: tile.name + (tile.muted ? ", microphone muted" : "") + (waiting ? ", connecting" : "");
+    accessible-description: root.action;
+    accessible-action-default => { root.select(); }
+    background: #1c2b3a; clip: true; border-radius: 12px;
+    if root.tile.frame.width > 0: Image {
+        width: parent.width * root.zoom; height: parent.height * root.zoom;
+        x: clamp(root.pan-x, parent.width - self.width, 0px);
+        y: clamp(root.pan-y, parent.height - self.height, 0px);
+        source: root.tile.frame; image-fit: contain;
+    }
+    if root.tile.frame.width == 0: Text {
+        width: parent.width - (parent.height < 90px && root.tile.muted ? 72px : 24px); height: parent.height;
+        y: root.waiting && parent.height > 100px ? -12px : 0px;
+        text: root.tile.name; color: white;
+        font-size: parent.height < 90px ? 14px : 20px; overflow: elide;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    if root.waiting && root.height > 100px: Label {
+        y: parent.height / 2 + 5px; height: 22px;
+        text: "Connecting…"; color: #b6ccdf; horizontal-alignment: center; font-size: Theme.small;
+    }
+    if root.tile.muted: Rectangle {
+        width: 26px; height: 26px; x: 8px; y: 8px; border-radius: 13px;
+        background: #07121dcc;
+        Image { width: 17px; height: 17px; colorize: white; source: @image-url("../../resources/icons/mic-off.svg"); }
+    }
+    if root.tile.frame.width > 0 && root.height > 70px: Rectangle {
+        x: 10px; y: parent.height - 36px; height: 26px;
+        width: min(parent.width - 20px, caption.preferred-width + 20px);
+        background: #07121dba; border-radius: 8px;
+        caption := Label { color: white; text: root.tile.name; horizontal-alignment: center; font-size: 13px; }
+    }
+    if root.tile.raised: Rectangle {
+        width: 26px; height: 26px; x: parent.width - 34px; y: 8px; border-radius: 13px;
+        background: #ffe8ac;
+        Image { width: 19px; height: 19px; colorize: #51350a; source: @image-url("../../resources/icons/hand.svg"); }
+    }
+    if root.tile.reaction != "": Text {
+        text: root.tile.reaction; color: white; font-size: min(52px, parent.height * 0.48);
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    if root.presentation: TouchArea {
+        private property <length> start-x;
+        private property <length> start-y;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { start-x = root.pan-x; start-y = root.pan-y; }
+        }
+        moved => {
+            root.pan-x = clamp(start-x + self.mouse-x - self.pressed-x, self.width * (1 - root.zoom), 0px);
+            root.pan-y = clamp(start-y + self.mouse-y - self.pressed-y, self.height * (1 - root.zoom), 0px);
+        }
+        scroll-event(e) => {
+            root.magnify(e.delta-y > 0px ? 1.2 : 1 / 1.2, self.mouse-x, self.mouse-y);
+            return accept;
+        }
+        double-clicked => { root.magnify(root.zoom == 1 ? 2 : 1 / root.zoom, self.mouse-x, self.mouse-y); }
+    }
+    if root.presentation && root.zoom > 1: Tool {
+        x: parent.width - self.width - 8px; y: 8px; height: 34px;
+        label: "Fit"; primary: true; clicked => { root.magnify(1 / root.zoom, 0px, 0px); }
+    }
+    if root.action != "" && !root.presentation: Tool {
+        content-only: true; label: root.action;
+        clicked => { root.select(); }
+    }
+}
+
+component AudioOptions inherits VerticalLayout {
+    in-out property <bool> echo;
+    in-out property <bool> gain;
+    in-out property <int> noise;
+    callback apply();
+    spacing: 6px;
+    HorizontalLayout {
+        height: 36px; spacing: 10px;
+        Label { width: 136px; text: "Noise reduction"; font-size: Theme.small; }
+        ComboBox {
+            accessible-label: "Noise reduction"; horizontal-stretch: 1;
+            model: ["Off", "Low", "Moderate", "High", "Very high"];
+            current-index <=> root.noise; selected => { root.apply(); }
+        }
+    }
+    CheckBox { text: "Echo cancellation"; checked <=> root.echo; toggled => { root.apply(); } }
+    CheckBox { text: "Automatic microphone gain"; checked <=> root.gain; toggled => { root.apply(); } }
+}
+
+export component CallStage inherits Rectangle {
+    in-out property <bool> echo;
+    in-out property <bool> gain;
+    in-out property <int> noise;
+    private property <bool> settings-open;
+    private property <bool> quality-open;
+    in property <CallView> view;
+    in property <bool> mini;
+    in-out property <bool> mirrored;
+    in property <bool> fullscreen;
+    // -1 is automatic layout, -2 selects our camera.
+    in-out property <int> selected;
+    in-out property <bool> hidden;
+    in property <int> speaker;
+    private property <LayoutMode> mode;
+    private property <bool> reacting;
+    private property <bool> show-self: !hidden && camera && local.width > 0;
+    // Both the layout and the server's video layer follow the same tile.
+    out property <int> main: selected == -2 && show-self ? tiles.length
+        : selected >= 0 && selected < tiles.length ? selected
+        : mode == LayoutMode.speaker && speaker >= 0 && speaker < tiles.length ? speaker
+        : tiles.length == 1 && (!show-self || mode != LayoutMode.grid) ? 0 : -1;
+    changed show-self => { if !show-self && selected == -2 { selected = -1; } }
+    in property <bool> keyboard-enabled: true;
+    in property <[Tile]> tiles;
+    in property <image> local;
+    in-out property <bool> camera;
+    in-out property <bool> mic;
+    in-out property <bool> agreed;
+    in-out property <bool> silent;
+    private property <string> confirm;
+    private property <string> mute-name;
+    changed settings-open => { root.confirm = ""; root.quality-open = false; }
+    private property <bool> recording: view.recording;
+    private property <bool> moderating: view.can-end && view.live;
+    changed moderating => { root.confirm = ""; }
+    changed recording => { root.confirm = ""; }
+    in-out property <int> mic-index;
+    in-out property <int> speaker-index;
+    in property <float> mic-level;
+    private property <bool> ready: !view.loading && (view.sound == SoundTest.idle || view.sound == SoundTest.played)
+        && (!root.camera || root.local.width > 0) && (!root.mic || view.mic-ready);
+    in-out property <int> camera-index;
+    private property <bool> compact: root.height < 410px;
+    callback action(string);
+    background: root.view.live ? Theme.surface : #0d1d2e80;
+    TouchArea {}
+    private property <bool> live: view.live;
+    changed live => { settings-open = false; if !root.mini { call-keys.focus(); } }
+    changed mini => { root.confirm = ""; if !root.mini { call-keys.focus(); } }
+    call-keys := FocusScope {
+        enabled: root.keyboard-enabled;
+        focus-on-tab-navigation: false;
+        init => { if !root.mini { self.focus(); } }
+        capture-key-released(event) => { return Preferences.release-back(event); }
+        capture-key-pressed(event) => {
+            if Preferences.duplicate-back(event) { return accept; }
+            if (event.text == Key.Escape || event.text == Key.Back) && !event.repeat && !root.mini {
+                if root.confirm != "" {root.confirm = ""; return accept;}
+                if root.settings-open { root.settings-open = false; return accept; }
+                if root.reacting { root.reacting = false; return accept; }
+                root.action(root.fullscreen ? "fullscreen" : root.view.live ? "minimize" : "leave"); return accept;
+            }
+            if root.view.live && !root.mini && !event.repeat && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                if event.text == "h" && root.view.gestures && root.view.can-raise { root.action("hand"); return accept; }
+                if event.text == "m" && root.view.mic { root.action("mic"); return accept; }
+                if event.text == "v" && root.view.camera { root.action("camera"); return accept; }
+                if event.text == "f" { root.action("fullscreen"); return accept; }
+            }
+            return reject;
+        }
+        if !root.view.live: dialog := Dialog {
+            private property <length> inset: root.compact ? 10px : 20px;
+            width: min(520px, parent.width - 24px);
+            height: min(parent.height - 12px, setup.preferred-height + actions.height + inset);
+            ScrollView {
+                y: 0px; height: parent.height - actions.height - dialog.inset;
+                content-height: setup.preferred-height;
+                setup := VerticalLayout {
+                    padding: dialog.inset; padding-top: root.compact ? 6px : dialog.inset;
+                    padding-bottom: root.compact ? 4px : 10px; spacing: root.compact ? 3px : 10px;
+                    Label { text: root.view.title; font-size: root.compact ? 16px : 20px; font-weight: 700; horizontal-alignment: center; }
+                    if !root.compact || root.view.status != "" || root.view.camera-missing || root.view.mic-missing || (!root.view.mic && !root.view.camera): Label {
+                        text: root.view.status != "" ? root.view.status
+                            : root.view.camera-missing || root.view.mic-missing ? "A previous input is unavailable. Check your devices."
+                            : root.view.mic || root.view.camera ? "No one can see or hear you yet." : "Listen only";
+                        color: Theme.muted; font-size: Theme.small; wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    if root.view.conflict: Label {
+                        text: "Switching here disconnects your other device."; color: Theme.ink;
+                        horizontal-alignment: center; wrap: word-wrap;
+                    }
+                    if root.view.recording: Label { text: "Recording in progress"; color: #d34a47; horizontal-alignment: center; }
+                    if root.view.camera: Rectangle {
+                        background: #111d29; border-radius: 12px; clip: true;
+                        height: clamp(root.height - (root.compact ? 238px : 338px)
+                            - (root.view.conflict ? 30px : 0px) - (root.view.recording ? 30px : 0px)
+                            - (root.view.consent ? 32px : 0px), 52px, 260px);
+                        if root.camera && root.local.width > 0: Image {
+                            width: parent.width; height: parent.height; source: root.local; image-fit: contain;
+                        }
+                        if root.camera && root.local.width > 0: MirrorButton {
+                            x: parent.width - 44px; y: 8px; width: 36px; height: 36px;
+                            background: root.mirrored ? Theme.accent : Theme.surface;
+                            mirrored <=> root.mirrored;
+                        }
+                        if !root.camera || root.local.width == 0: Text {
+                            width: parent.width - 24px; color: white; wrap: word-wrap;
+                            horizontal-alignment: center; vertical-alignment: center;
+                            text: !root.camera ? "Camera off" : root.view.camera-error
+                                ? "No video. Choose another camera or turn it off." : "Starting camera…";
+                        }
+                    }
+                    if root.view.camera: HorizontalLayout {
+                        height: 38px; spacing: 10px;
+                        Device {
+                            camera: true; on: root.camera; enabled: !root.view.loading;
+                            toggle => { root.camera = !root.camera; root.action("camera"); }
+                        }
+                        ComboBox {
+                            accessible-label: "Camera"; horizontal-stretch: 1; min-width: 0px;
+                            model: root.view.cameras; current-index <=> root.camera-index;
+                            enabled: !root.view.loading;
+                            selected => { root.action("camera"); }
+                        }
+                    }
+                    if root.view.mic: HorizontalLayout {
+                        height: 38px; spacing: 10px;
+                        Device {
+                            on: root.mic; enabled: !root.view.loading;
+                            toggle => { root.mic = !root.mic; root.action("mic"); }
+                        }
+                        ComboBox {
+                            accessible-label: "Microphone"; horizontal-stretch: 1; min-width: 0px;
+                            model: root.view.microphones; current-index <=> root.mic-index;
+                            enabled: !root.view.loading;
+                            selected => { root.action("mic"); }
+                        }
+                    }
+                    if root.view.mic: HorizontalLayout {
+                        spacing: 10px; height: root.compact ? 16px : 20px;
+                        if root.view.mic-error: Label {
+                            text: "No audio. Choose another microphone or mute.";
+                            font-size: Theme.small; color: Theme.ink; horizontal-alignment: center;
+                        }
+                        if !root.view.mic-error: Label {
+                            width: 124px; font-size: Theme.small; color: Theme.muted; horizontal-alignment: center;
+                            text: !root.mic ? "Muted" : !root.view.mic-ready ? "Checking…"
+                                : "Speak to test";
+                        }
+                        if !root.view.mic-error: Rectangle {
+                            Rectangle {
+                                height: 7px; border-radius: 4px; background: Theme.rule;
+                                Rectangle {
+                                    x: 0; width: root.mic ? parent.width * root.mic-level : 0px;
+                                    background: Theme.accent; border-radius: 4px;
+                                    animate width { duration: 100ms; easing: ease-out; }
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        height: 38px; spacing: 10px;
+                        Rectangle {
+                            width: 124px; border-radius: 10px; background: Theme.rail;
+                            Image {
+                                x: 12px; width: 20px; height: 20px; colorize: Theme.accent;
+                                source: @image-url("../../resources/icons/speaker.svg");
+                            }
+                            Label {
+                                x: 38px; width: 84px; font-size: Theme.small; font-weight: 600;
+                                text: root.view.sound == SoundTest.playing ? "Playing…"
+                                    : root.view.sound == SoundTest.played ? "Play again" : "Test sound";
+                            }
+                            Tool {
+                                label: root.view.sound == SoundTest.played ? "Play test sound again" : "Test sound";
+                                content-only: true; enabled: !root.view.loading && root.view.sound != SoundTest.playing;
+                                clicked => { root.action("test"); }
+                            }
+                        }
+                        ComboBox {
+                            accessible-label: "Speakers"; horizontal-stretch: 1; min-width: 0px;
+                            model: root.view.speakers; current-index <=> root.speaker-index;
+                            enabled: !root.view.loading;
+                            selected => { root.action("speaker"); }
+                        }
+                    }
+                    if root.view.sound == SoundTest.failed: Label {
+                        text: "Output unavailable. Choose another or test again.";
+                        font-size: Theme.small; horizontal-alignment: center; wrap: word-wrap;
+                    }
+                    if root.view.mic && root.settings-open: AudioOptions {
+                        noise <=> root.noise; echo <=> root.echo; gain <=> root.gain;
+                    }
+                    if root.view.can-silence && !root.compact: HorizontalLayout {
+                        alignment: center;
+                        CheckBox { text: "Start without notifying others"; checked <=> root.silent; }
+                    }
+                    if root.view.consent: HorizontalLayout { alignment: center; CheckBox { text: "I agree to being recorded"; checked <=> root.agreed; } }
+                }
+            }
+            actions := HorizontalLayout {
+                x: dialog.inset; width: parent.width - 2 * dialog.inset;
+                y: parent.height - self.height - dialog.inset; height: 38px; spacing: 6px;
+                Tool { label: "Open in browser"; clicked => { root.action("browser"); } }
+                if root.view.can-silence && root.compact: Tool {
+                    primary: root.silent; icon: @image-url("../../resources/icons/bell-off.svg");
+                    label: root.silent ? "Notify others" : "Start without notifying others";
+                    clicked => { root.silent = !root.silent; }
+                }
+                if root.view.mic: Tool {
+                    label: "Audio settings"; primary: root.settings-open;
+                    icon: @image-url("../../resources/icons/tune.svg");
+                    clicked => { root.settings-open = !root.settings-open; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Tool { label: "Cancel"; clicked => { root.action("leave"); } }
+                Tool {
+                    primary: true; enabled: root.ready && (!root.view.consent || root.agreed);
+                    label: root.view.conflict ? "Switch here" : root.view.joining ? "Join call" : "Start call";
+                    clicked => { root.action("join"); }
+                }
+            }
+        }
+        if root.view.live: VerticalLayout {
+            padding-left: 12px; padding-right: 12px;
+            HorizontalLayout {
+                height: root.mini ? 48px : 58px; spacing: 4px;
+                padding-top: root.mini ? 5px : 10px; padding-bottom: root.mini ? 5px : 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center;
+                    Label { text: root.view.title; font-size: root.mini ? 14px : 18px; font-weight: 600; }
+                    Label { text: (root.view.recording ? "Recording · " : "") + root.view.status; font-size: Theme.small; color: Theme.muted; }
+                }
+                if root.mini && root.view.mic: Device {
+                    keyboard-enabled: root.keyboard-enabled; small: true; on: root.mic; toggle => { root.action("mic"); }
+                }
+                if root.mini && root.view.camera: Device {
+                    keyboard-enabled: root.keyboard-enabled; small: true; camera: true; on: root.camera; toggle => { root.action("camera"); }
+                }
+                if root.mini && root.view.sharing: Tool {
+                    primary: true; width: 36px; icon: @image-url("../../resources/icons/stop.svg");
+                    label: "Stop sharing"; clicked => { root.action("share"); }
+                }
+                if !root.mini && root.camera: MirrorButton { mirrored <=> root.mirrored; width: 36px; }
+                if !root.mini && root.camera: Tool {
+                    width: 36px; icon: @image-url("../../resources/icons/eye.svg");
+                    primary: root.hidden; label: root.hidden ? "Show my video" : "Hide my video";
+                    clicked => { root.hidden = !root.hidden; }
+                }
+                if !root.mini && root.tiles.length > 0: Tool {
+                    private property <LayoutMode> next: root.selected != -1 || root.mode == LayoutMode.auto-view
+                        ? LayoutMode.grid : root.mode == LayoutMode.grid && root.tiles.length > 1 ? LayoutMode.speaker : LayoutMode.auto-view;
+                    width: 36px;
+                    icon: next == LayoutMode.grid ? @image-url("../../resources/icons/grid.svg") : @image-url("../../resources/icons/promote.svg");
+                    label: next == LayoutMode.grid ? "Grid view" : next == LayoutMode.speaker ? "Speaker view" : "Automatic layout";
+                    clicked => { root.mode = next; root.selected = -1; }
+                }
+                if !root.mini: Tool {
+                    width: 36px; icon: @image-url("../../resources/icons/expand.svg");
+                    primary: root.fullscreen; label: root.fullscreen ? "Exit full screen" : "Full screen";
+                    clicked => { root.action("fullscreen"); }
+                }
+                Tool {
+                    keyboard-enabled: root.keyboard-enabled; label: root.mini ? "Show call" : Preferences.mobile || root.width < 500px ? "Chat" : "Show chat"; clicked => { root.action("minimize"); }
+                }
+                if root.mini: Tool {
+                    keyboard-enabled: root.keyboard-enabled; label: "Leave"; primary: true; clicked => { root.action("leave"); }
+                }
+            }
+            if !root.mini && root.view.share-note != "": Rectangle {
+                height: note.preferred-height + 10px; background: Theme.selection; border-radius: 8px;
+                note := Label {
+                    width: parent.width - 12px; wrap: word-wrap; horizontal-alignment: center;
+                    text: root.view.share-note; font-size: Theme.small; font-weight: 600;
+                }
+            }
+            if !root.mini && root.settings-open: Rectangle {
+                vertical-stretch: 1; background: Theme.rail; border-radius: 12px;
+                ScrollView {
+                    width: min(520px, parent.width);
+                    content-height: choices.preferred-height;
+                    choices := VerticalLayout {
+                        spacing: 10px; padding: 16px;
+                        HorizontalLayout {
+                            height: 36px;
+                            Label { text: root.quality-open ? "Call quality" : "Call settings"; font-weight: 700; horizontal-stretch: 1; }
+                            Tool {
+                                label: root.quality-open ? "Settings" : "Quality";
+                                clicked => { root.confirm = ""; root.quality-open = !root.quality-open; }
+                            }
+                            Tool { label: "Done"; clicked => { root.settings-open = false; call-keys.focus(); } }
+                        }
+                        if root.quality-open: VerticalLayout {
+                            spacing: 8px;
+                            if root.view.quality.length == 0: Label {
+                                text: "Waiting for media statistics…"; font-size: Theme.small;
+                            }
+                            for metric in root.view.quality: HorizontalLayout {
+                                spacing: 10px;
+                                Label { text: metric.label; width: 136px; color: Theme.muted; font-size: Theme.small; }
+                                Label { text: metric.value; horizontal-stretch: 1; wrap: word-wrap; font-size: Theme.small; }
+                            }
+                            Rectangle { height: 1px; background: Theme.rule; }
+                            Label {
+                                text: "A mic overrun means the microphone buffer filled. This can cause gaps in your voice.";
+                                wrap: word-wrap; color: Theme.muted; font-size: Theme.small;
+                            }
+                        }
+                        if !root.quality-open && root.view.camera: HorizontalLayout {
+                            height: 36px; spacing: 10px;
+                            Label { text: "Camera"; width: 136px; font-size: Theme.small; }
+                            ComboBox {
+                                accessible-label: "Camera"; min-width: 0px; horizontal-stretch: 1;
+                                model: root.view.cameras; current-index <=> root.camera-index;
+                                selected => { root.action("route-camera"); }
+                            }
+                        }
+                        if !root.quality-open && root.view.mic: HorizontalLayout {
+                            height: 36px; spacing: 10px;
+                            Label { text: "Microphone"; width: 136px; font-size: Theme.small; }
+                            ComboBox {
+                                accessible-label: "Microphone"; min-width: 0px; horizontal-stretch: 1;
+                                model: root.view.microphones; current-index <=> root.mic-index;
+                                selected => { root.action("route-mic"); }
+                            }
+                        }
+                        if !root.quality-open: HorizontalLayout {
+                            height: 36px; spacing: 10px;
+                            Label { text: "Speakers"; width: 136px; font-size: Theme.small; }
+                            ComboBox {
+                                accessible-label: "Speakers"; min-width: 0px; horizontal-stretch: 1;
+                                model: root.view.speakers; current-index <=> root.speaker-index;
+                                selected => { root.action("route-speaker"); }
+                            }
+                        }
+                        if !root.quality-open && root.view.mic: AudioOptions {
+                            noise <=> root.noise; echo <=> root.echo; gain <=> root.gain;
+                            apply => { root.action("processing"); }
+                        }
+                        if !root.quality-open && root.view.can-end: VerticalLayout {
+                            spacing: 8px;
+                            Rectangle { height: 1px; background: Theme.rule; }
+                            Label { text: "Meeting controls"; font-weight: 600; }
+                            if root.confirm == "": HorizontalLayout {
+                                height: 36px; spacing: 4px; alignment: start;
+                                if root.view.can-record && !root.view.recording: Tool {
+                                    label: "Record video"; enabled: !root.view.changing;
+                                    clicked => { root.confirm = "record-video"; }
+                                }
+                                if root.view.can-record && !root.view.recording: Tool {
+                                    label: "Record audio"; enabled: !root.view.changing;
+                                    clicked => { root.confirm = "record-audio"; }
+                                }
+                                if root.view.can-record && root.view.recording: Tool {
+                                    label: "Stop recording"; enabled: !root.view.changing;
+                                    clicked => { root.confirm = "stop-recording"; }
+                                }
+                            }
+                            if root.confirm == "": HorizontalLayout {
+                                height: 36px; alignment: start;
+                                Tool { label: "End call for everyone"; enabled: !root.view.changing; clicked => { root.confirm = "end-meeting"; } }
+                            }
+                            if root.confirm == "" && root.view.can-mute: VerticalLayout {
+                                for person in root.tiles: HorizontalLayout {
+                                    height: person.screen || person.muted ? 0px : 36px;
+                                    if !person.screen && !person.muted: Label {
+                                        text: person.name; horizontal-stretch: 1;
+                                    }
+                                    if !person.screen && !person.muted: Tool {
+                                        label: "Mute"; enabled: !root.view.changing;
+                                        clicked => { root.mute-name = person.name; root.confirm = "mute-peer " + person.session; }
+                                    }
+                                }
+                            }
+                            if root.confirm != "": Label {
+                                wrap: word-wrap;
+                                text: root.confirm.starts-with("mute-peer ") ? "Mute " + root.mute-name + " for everyone?"
+                                    : root.confirm == "end-meeting" ? "Disconnect everyone from this call?"
+                                    : root.confirm == "stop-recording" ? "Stop the server recording for everyone?"
+                                    : root.confirm == "record-audio" ? "Record everyone’s audio on the server?"
+                                    : "Record everyone’s video and audio on the server?";
+                            }
+                            if root.confirm != "": HorizontalLayout {
+                                height: 36px; spacing: 6px; alignment: start;
+                                Tool { label: "Cancel"; clicked => { root.confirm = ""; } }
+                                Tool {
+                                    primary: true; enabled: !root.view.changing;
+                                    label: root.confirm.starts-with("mute-peer ") ? "Mute" : root.confirm == "end-meeting" ? "End for everyone"
+                                        : root.confirm == "stop-recording" ? "Stop recording" : "Start recording";
+                                    clicked => { root.action(root.confirm); root.confirm = ""; }
+                                }
+                            }
+                            if root.view.meeting-note != "": Label {
+                                text: root.view.meeting-note; wrap: word-wrap; font-size: Theme.small;
+                            }
+                        }
+                    }
+                }
+            }
+            if !root.mini && !root.settings-open: stage := Rectangle {
+                vertical-stretch: 1; background: #111d29; border-radius: 14px;
+                private property <int> count: root.tiles.length + (root.show-self ? 1 : 0);
+                private property <int> main: root.main;
+                private property <bool> pip: main >= 0 && count == 2
+                    && (main >= root.tiles.length || !root.tiles[main].screen);
+                private property <length> strip: main >= 0 && count > 1 && !pip ? min(112px, self.height * 0.3) : 0px;
+                private property <int> columns: count <= 1 ? 1 : count <= 4 ? 2 : ceil(sqrt(count));
+                private property <int> rows: max(1, ceil(count / columns));
+                if stage.count == 0: Label {
+                    text: root.view.status; color: white; horizontal-alignment: center;
+                }
+                for n[i] in stage.count: VideoTile {
+                    // Draw the main tile first so the inset wins hit testing.
+                    private property <int> index: stage.main < 0 ? i : i == 0 ? stage.main : i <= stage.main ? i - 1 : i;
+                    private property <bool> own: index == root.tiles.length;
+                    private property <bool> large: stage.main >= 0 && i == 0;
+                    width: stage.main < 0 ? parent.width / stage.columns - 6px : large ? parent.width - 6px
+                        : stage.pip ? min(parent.width * 0.28, parent.height * 0.65, 228px)
+                        : parent.width / max(stage.count - 1, 1) - 6px;
+                    height: stage.main < 0 ? parent.height / stage.rows - 6px : large ? parent.height - stage.strip - 6px
+                        : stage.pip ? self.width * 9 / 16 : stage.strip - 6px;
+                    x: stage.main < 0 ? mod(i, stage.columns) * (self.width + 6px) + 3px
+                        : large ? 3px : stage.pip ? parent.width - self.width - 12px : (i - 1) * (self.width + 6px) + 3px;
+                    y: stage.main < 0 ? floor(i / stage.columns) * (self.height + 6px) + 3px
+                        : large ? 3px : parent.height - self.height - (stage.pip ? 12px : 3px);
+                    tile: own ? {name: "You", frame: root.local, muted: !root.mic, connecting: false, raised: root.view.raised, reaction: root.view.reaction} : root.tiles[index];
+                    presentation: self.tile.screen && large;
+                    action: stage.count < 2 ? "" : large && !stage.pip ? "Restore layout" : "Focus " + self.tile.name;
+                    select => {
+                        if stage.count > 1 {
+                            root.selected = !large ? (own ? -2 : index)
+                                : stage.pip && root.show-self ? (own ? 0 : -2) : -1;
+                        }
+                    }
+                }
+            }
+            if !root.mini && root.view.gestures && root.reacting: ScrollView {
+                height: 54px; content-height: 40px;
+                content-width: max(self.width, root.view.reactions.length * 46px);
+                HorizontalLayout {
+                    alignment: center; height: 40px; spacing: 4px;
+                    for emoji in root.view.reactions: Tool {
+                        width: 42px; label: emoji; label-size: 20px;
+                        clicked => { root.reacting = false; root.action("react " + emoji); }
+                    }
+                }
+            }
+            if !root.mini: HorizontalLayout {
+                height: 68px; spacing: 8px; alignment: center; padding-top: 15px; padding-bottom: 15px;
+                if root.view.mic: Device { small: root.width < 630px; on: root.mic; toggle => { root.action("mic"); } }
+                if root.view.camera: Device { small: root.width < 630px; camera: true; on: root.camera; toggle => { root.action("camera"); } }
+                if root.view.gestures && root.view.can-raise: Tool {
+                    width: 40px; primary: root.view.raised; icon: @image-url("../../resources/icons/hand.svg");
+                    label: root.view.raised ? "Lower hand" : "Raise hand";
+                    clicked => { root.action("hand"); }
+                }
+                if root.view.gestures && root.view.reactions.length > 0: Tool {
+                    width: 40px; primary: root.reacting; icon: @image-url("../../resources/icons/smile.svg");
+                    label: "React"; clicked => { root.reacting = !root.reacting; }
+                }
+                if root.view.can-share || root.view.sharing: Tool {
+                    width: 40px; primary: root.view.sharing;
+                    icon: root.view.sharing ? @image-url("../../resources/icons/stop.svg") : @image-url("../../resources/icons/monitor.svg");
+                    label: root.view.sharing ? "Stop sharing" : "Share a window or screen";
+                    clicked => { root.action("share"); }
+                }
+                Tool {
+                    width: 40px; primary: root.settings-open;
+                    icon: @image-url("../../resources/icons/tune.svg"); label: "Call settings";
+                    clicked => { root.reacting = false; root.settings-open = !root.settings-open; }
+                }
+                Rectangle {
+                    private property <bool> short: Preferences.mobile || root.width < 460px;
+                    height: 38px; width: self.short ? 80px : 104px; background: #bd3034; border-radius: 10px;
+                    Label { text: parent.short ? "Leave" : "Leave call"; color: white; horizontal-alignment: center; font-size: 14px; font-weight: 600; }
+                    Tool { label: "Leave call"; content-only: true; clicked => { root.action("leave"); } }
+                }
+            }
+        }
+    }
+}
+
+// NativeActivity has a single window. Keep the same actions, privacy and
+// keyboard handling when presenting the incoming call over the chat.
+export component IncomingCard inherits Rectangle {
+    in property <string> caller;
+    in property <string> initials;
+    callback respond(bool);
+    background: Theme.surface;
+    keys := FocusScope {
+        init => { self.focus(); }
+        capture-key-released(event) => { return Preferences.release-back(event); }
+        capture-key-pressed(event) => {
+            if Preferences.duplicate-back(event) { return accept; }
+            if (event.text == Key.Escape || event.text == Key.Back) && !event.repeat { root.respond(false); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 24px; spacing: 10px;
+            Label { text: "Incoming call"; horizontal-alignment: center; color: Theme.muted; font-size: 15px; }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 80px; height: 80px; border-radius: 40px; background: Theme.selection;
+                    if root.initials != "": Label {
+                        text: root.initials; color: Theme.accent; font-weight: 600; font-size: 28px;
+                        horizontal-alignment: center;
+                    }
+                    if root.initials == "": Image {
+                        width: 32px; height: 32px; source: @image-url("../../resources/icons/video.svg"); colorize: Theme.accent;
+                    }
+                }
+            }
+            Label { text: root.caller; horizontal-alignment: center; font-size: 21px; font-weight: 700; }
+            Label { text: "Check your devices before joining"; horizontal-alignment: center; color: Theme.muted; font-size: Theme.small; }
+            HorizontalLayout {
+                height: 44px; spacing: 12px;
+                for answer in [false, true]: Rectangle {
+                    border-radius: 12px; background: answer ? #087f55 : #bc343b;
+                    Label {
+                        text: answer ? "Answer" : "Decline"; color: white; font-size: 15px;
+                        font-weight: 600; horizontal-alignment: center;
+                    }
+                    Tool {
+                        content-only: true; label: answer ? "Answer" : "Decline";
+                        clicked => { root.respond(answer); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A separate native window keeps Answer and Decline available from the tray.
+export component IncomingCall inherits Window {
+    in property <string> caller;
+    in property <string> initials;
+    callback respond(bool);
+    title: "Talk Native";
+    width: 360px; height: 282px;
+    always-on-top: true;
+    IncomingCard {
+        caller: root.caller;
+        initials: root.initials;
+        respond(answer) => { root.respond(answer); }
+    }
+}

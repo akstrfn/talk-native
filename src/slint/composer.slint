@@ -1,0 +1,212 @@
+import { Button, LineEdit, Date, Time, DatePickerPopup, TimePickerPopup } from "std-widgets.slint";
+import { Theme, Label, Tool, Dialog, Preferences } from "shared.slint";
+
+export component ComposerButton inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    callback clicked();
+    width: 38px;
+    Tool {
+        width: 38px; height: 38px; border-radius: 19px;
+        y: (parent.height - self.height) / 2;
+        label: root.label; icon: root.icon; enabled: root.enabled; primary: root.primary;
+        clicked => { root.clicked(); }
+    }
+}
+
+export enum ComposerMenu { add, emoji, delivery }
+export struct EmojiChoice { symbol: string, mine: bool }
+
+export component ComposerPopup inherits PopupWindow {
+    in property <ComposerMenu> menu;
+    in property <[EmojiChoice]> emojis;
+    in property <bool> reacting;
+    in property <bool> silent;
+    in property <bool> allow-silent;
+    in property <bool> schedule;
+    callback picked(string, string, bool);
+    private property <bool> grid: menu == ComposerMenu.emoji;
+    private property <string> notify-label: silent ? "Turn notifications back on" : "Send without notification";
+    private property <[string]> items: menu == ComposerMenu.add ? ["Attach file", "Create poll"]
+        : !allow-silent ? ["Send later…"] : schedule ? [notify-label, "Send later…"] : [notify-label];
+    private property <int> count: grid ? emojis.length : items.length;
+    private property <int> columns: grid ? 6 : 1;
+    private property <int> selected: -1;
+    function choose(i: int) {
+        if i < 0 || i >= root.count { return; }
+        let command = root.grid ? "emoji" : root.menu == ComposerMenu.add ? (i == 0 ? "attach" : "poll")
+            : i == 0 && root.allow-silent ? (root.silent ? "notify" : "silent") : "schedule";
+        let text = root.grid ? root.emojis[i].symbol : "";
+        let mine = root.grid && root.emojis[i].mine;
+        root.close();
+        root.picked(command, text, mine);
+    }
+    width: grid ? 304px : 272px;
+    height: 16px + ceil(root.count / root.columns) * 44px;
+    close-policy: close-on-click-outside;
+    forward-focus: keys;
+    keys := FocusScope {
+        capture-key-released(event) => { return Preferences.release-back(event); }
+        capture-key-pressed(event) => {
+            if Preferences.duplicate-back(event) { return accept; }
+            if event.text == Key.Escape || event.text == Key.Back {
+                root.close();
+            } else if event.text == Key.Return || event.text == " " {
+                if !event.repeat { root.choose(root.selected); }
+            } else if event.text == Key.Tab || event.text == Key.Backtab
+                || event.text == Key.LeftArrow || event.text == Key.RightArrow
+                || event.text == Key.UpArrow || event.text == Key.DownArrow {
+                // Tab and the arrows share one selection for keyboard activation.
+                let back = event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift);
+                let delta = event.text == Key.UpArrow ? -root.columns : event.text == Key.DownArrow ? root.columns
+                    : event.text == Key.LeftArrow || back ? -1 : 1;
+                let n = root.count;
+                root.selected = root.selected < 0 ? (delta > 0 ? 0 : n - 1) : mod(root.selected + n + delta, n);
+            } else { return reject; }
+            return accept;
+        }
+        Dialog {
+            drop-shadow-blur: 0px;
+            for i in root.count: Tool {
+                private property <bool> mine: root.grid && root.emojis[i].mine;
+                width: (parent.width - 16px) / root.columns; height: 44px;
+                x: 8px + mod(i, root.columns) * self.width; y: 8px + floor(i / root.columns) * self.height;
+                label: root.grid ? root.emojis[i].symbol : root.items[i];
+                private property <string> action-label: (mine ? "Remove reaction " : "React with ") + self.label;
+                accessible-label: root.reacting ? action-label : self.label;
+                label-size: root.grid ? 23px : Theme.small;
+                primary: root.selected == i;
+                border-width: mine ? 2px : 0px;
+                border-color: Theme.accent;
+                if root.reacting: Tooltip { text: @markdown("\{parent.action-label}"); }
+                clicked => { root.choose(i); }
+            }
+        }
+    }
+}
+
+export enum VoiceMode { idle, recording, review, playing }
+
+export component VoiceBar inherits Rectangle {
+    in property <VoiceMode> mode;
+    in property <float> seconds;
+    in property <[float]> levels;
+    in property <string> room;
+    callback discard();
+    callback play();
+    callback stop();
+    callback send();
+    private property <bool> recording: mode == VoiceMode.recording;
+    private property <bool> review: mode == VoiceMode.review;
+    private property <duration> start;
+    private property <float> elapsed;
+    private property <float> total: recording ? 120 : seconds;
+    private property <float> progress: min(1, elapsed / max(total, 0.1));
+    changed mode => { root.start = animation-tick(); root.elapsed = 0; }
+    init => { root.start = animation-tick(); }
+    Timer {
+        interval: 100ms; running: !root.review;
+        triggered => { root.elapsed = min(root.total, (animation-tick() - root.start) / 1s); }
+    }
+    height: 58px;
+    background: Theme.rail; border-radius: 14px;
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: 8px;
+        ComposerButton {
+            label: "Discard recording"; icon: @image-url("../../resources/icons/trash.svg");
+            clicked => { root.discard(); }
+        }
+        Rectangle { width: 1px; Rectangle { background: Theme.rule; height: 26px; } }
+        ComposerButton {
+            label: root.review ? "Play recording" : root.recording ? "Stop and review" : "Stop playback";
+            icon: root.review ? @image-url("../../resources/icons/play.svg") : @image-url("../../resources/icons/stop.svg");
+            clicked => { if root.review { root.play(); } else { root.stop(); } }
+        }
+        if root.recording: Rectangle {
+            width: 10px;
+            Rectangle { width: 10px; height: 10px; border-radius: 5px; background: #d33746; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 4px;
+            Label {
+                height: 20px; font-size: Theme.small; font-weight: 600;
+                text: root.recording ? "Recording" : root.review ? "To " + root.room : "Playing";
+            }
+            if root.recording: Rectangle {
+                height: 4px; background: Theme.rule; border-radius: 2px;
+                Rectangle { x: 0px; width: parent.width * root.progress; background: #d33746; border-radius: 2px; }
+            }
+            if !root.recording: Rectangle {
+                height: 16px;
+                for level[i] in root.levels: Rectangle {
+                    width: max(1px, parent.width / root.levels.length * 0.58);
+                    x: parent.width * i / root.levels.length; height: 2px + 14px * level;
+                    border-radius: 1px;
+                    background: root.review || i < root.progress * root.levels.length ? Theme.accent : Theme.muted;
+                }
+            }
+        }
+        Label {
+            text: root.review ? Theme.clock(ceil(root.total)) : Theme.clock(root.elapsed) + " / " + Theme.clock(ceil(root.total));
+            font-size: Theme.small; horizontal-alignment: right;
+        }
+        if root.review: ComposerButton {
+            label: "Send voice message"; primary: true; icon: @image-url("../../resources/icons/send.svg");
+            clicked => { root.send(); }
+        }
+    }
+}
+
+export component SchedulePicker inherits VerticalLayout {
+    in-out property <Date> day;
+    in-out property <Time> clock;
+    in property <bool> compact;
+    changed compact => {
+        if root.compact { calendar.close(); time-picker.close(); }
+    }
+    // Keep typed values, including partial edits, through later resizes.
+    private property <bool> typed;
+    private property <bool> fields: compact || typed;
+    private property <string> date-label: day.year + "-" + pad(day.month) + "-" + pad(day.day);
+    private property <string> time-label: pad(clock.hour) + ":" + pad(clock.minute);
+    callback confirm(string);
+    pure function pad(n: int) -> string { return (n < 10 ? "0" : "") + n; }
+    spacing: 16px;
+    HorizontalLayout {
+        spacing: 12px;
+        if !root.fields: Button {
+            text: root.date-label; height: 40px;
+            clicked => { calendar.show(); }
+        }
+        if !root.fields: Button {
+            text: root.time-label; height: 40px;
+            clicked => { time-picker.show(); }
+        }
+        if root.fields: LineEdit {
+            text: root.date-label; placeholder-text: "YYYY-MM-DD";
+            edited(value) => { root.typed = true; root.date-label = value; }
+        }
+        if root.fields: LineEdit {
+            text: root.time-label; placeholder-text: "HH:MM";
+            edited(value) => { root.typed = true; root.time-label = value; }
+        }
+    }
+    HorizontalLayout {
+        alignment: end;
+        Button {
+            text: "Schedule"; primary: true; height: 36px; min-width: 108px;
+            clicked => { root.confirm(root.date-label + " " + root.time-label); }
+        }
+    }
+    calendar := DatePickerPopup {
+        x: (root.width - self.width) / 2; y: -self.height / 2 + 8px;
+        date: root.day; accepted(value) => { root.day = value; }
+    }
+    time-picker := TimePickerPopup {
+        x: (root.width - self.width) / 2; y: -self.height / 2 + 8px;
+        time: root.clock; use-24-hour-format: true;
+        accepted(value) => { root.clock = value; }
+    }
+}

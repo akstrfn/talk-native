@@ -1,0 +1,382 @@
+import { AboutSlint, Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Preferences, Theme, Tool, Dialog } from "shared.slint";
+
+component Note inherits Text {
+    color: Theme.muted;
+    font-size: Preferences.large ? 17px : 14px;
+    wrap: word-wrap;
+    vertical-alignment: center;
+}
+
+component Heading inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 12px;
+    Note {
+        text: root.text; color: Theme.ink; font-weight: 650;
+        font-size: Preferences.large ? 20px : 17px;
+    }
+    Rectangle {
+        horizontal-stretch: 1;
+        Rectangle { height: 1px; background: Theme.rule; }
+    }
+}
+
+component AccountSettings inherits VerticalLayout {
+    spacing: 10px;
+    Heading { text: "Talk account"; }
+    if !Preferences.offline: Note { text: "These settings apply across devices on this account."; }
+    if Preferences.has-receipts: CheckBox {
+        text: "Send read receipts";
+        enabled: !Preferences.saving;
+        checked <=> Preferences.receipts;
+        toggled => { Preferences.set-receipts(self.checked); }
+    }
+    if Preferences.has-receipts: Note { text: "Turn this off to hide your read receipts and stop seeing others’ receipts."; }
+    if Preferences.has-typing: CheckBox {
+        text: "Share typing status";
+        enabled: !Preferences.saving;
+        checked <=> Preferences.typing;
+        toggled => { Preferences.set-typing(self.checked); }
+    }
+    if Preferences.has-folder: VerticalLayout {
+        spacing: 6px;
+        Note { text: "Attachments folder in Nextcloud Files"; }
+        HorizontalLayout {
+            spacing: 8px;
+            path := LineEdit {
+                placeholder-text: "/Talk";
+                input-method-hints: { capitalization: none, auto-correct: false, auto-complete: false };
+                text <=> Preferences.folder-draft;
+                enabled: !Preferences.saving;
+                accepted => { if save.enabled { Preferences.save-folder(self.text); } }
+            }
+            save := Button {
+                text: "Save";
+                enabled: !Preferences.saving && path.text != Preferences.folder
+                    && path.text.starts-with("/") && path.text != "/";
+                clicked => { Preferences.save-folder(path.text); }
+            }
+        }
+    }
+    if Preferences.saving || Preferences.save-error != "": Note {
+        text: Preferences.saving ? "Saving…" : Preferences.save-error;
+    }
+}
+
+component AccountsSection inherits VerticalLayout {
+    spacing: 10px;
+    property <string> confirming;
+    property <string> current: Preferences.active-id;
+    changed current => { root.confirming = ""; }
+    Heading { text: "Accounts"; }
+    for account in Preferences.accounts: HorizontalLayout {
+        spacing: 8px;
+        Note {
+            text: account.key == Preferences.active-id ? "Current: " + account.label : account.label;
+            font-weight: account.key == Preferences.active-id ? 650 : 400;
+            horizontal-stretch: 1;
+        }
+        if account.key != Preferences.active-id: Button {
+            height: 36px;
+            text: "Switch";
+            enabled: Preferences.profile-ready && !Preferences.connecting;
+            clicked => { Preferences.switch-account(account.key); }
+        }
+        if account.key == Preferences.active-id: Button {
+            height: 36px;
+            text: "Log out…";
+            enabled: Preferences.profile-ready && !Preferences.connecting && root.confirming == "";
+            clicked => { root.confirming = account.key; }
+        }
+    }
+    if root.confirming != "" && root.confirming == Preferences.active-id: HorizontalLayout {
+        spacing: 8px;
+        Note { text: Preferences.temporary
+            ? "Forget this login now? This does not revoke the app password on the server."
+            : Preferences.session-only ? "Log out for this session? Saved accounts and credentials will remain on this device."
+            : "Remove this account and its saved login from this device? This does not revoke the server app password."; }
+        Button { text: "Cancel"; clicked => { root.confirming = ""; } }
+        Button {
+            text: "Log out";
+            enabled: Preferences.profile-ready && !Preferences.connecting;
+            clicked => { if Preferences.logout(root.confirming) { root.confirming = ""; } }
+        }
+    }
+    if Preferences.problem != "" || Preferences.rejected: HorizontalLayout {
+        spacing: 8px;
+        Note {
+            text: Preferences.problem != "" ? Preferences.problem
+                : Preferences.temporary ? "Nextcloud rejected this login. Sign in again to reconnect."
+                : "Nextcloud rejected your saved login. Sign in again to reconnect.";
+        }
+        Button {
+            text: "Retry";
+            enabled: !Preferences.profile-loading && !Preferences.connecting;
+            clicked => { Preferences.retry(); }
+        }
+    }
+    Note { text: "Enter your Nextcloud server address to sign in using your browser."; }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            placeholder-text: "https://cloud.example.com";
+            input-method-hints: { capitalization: none, auto-correct: false, auto-complete: false };
+            text <=> Preferences.server;
+            enabled: Preferences.profile-ready && !Preferences.connecting;
+            edited => { Preferences.login-error = ""; }
+            accepted => { if connect.enabled { Preferences.login(); } }
+        }
+        connect := Button {
+            text: "Sign in";
+            primary: true;
+            enabled: Preferences.profile-ready && !Preferences.connecting
+                && Preferences.server != "" && root.confirming == "";
+            clicked => { Preferences.login(); }
+        }
+    }
+    if Preferences.connecting || Preferences.login-error != "": Note {
+        text: Preferences.connecting ? Preferences.account-progress : Preferences.login-error;
+        font-weight: Preferences.connecting ? 400 : 650;
+    }
+    if Preferences.temporary: Note {
+        text: "Temporary session · Sign-ins and local preferences are forgotten on exit. Messages and Talk account changes are real. Revoke the app password in Nextcloud Security settings when finished.";
+    }
+    if Preferences.session-only && !Preferences.temporary: Note {
+        text: "No persistent credential store is available. You may need to sign in again after restarting.";
+    }
+    if Preferences.active-id != "" && (Preferences.has-receipts || Preferences.has-typing || Preferences.has-folder): AccountSettings {}
+}
+
+component AppearanceSettings inherits VerticalLayout {
+    spacing: 10px;
+    Heading { text: "Appearance"; }
+    HorizontalLayout {
+        spacing: 12px;
+        Note { text: "Theme"; horizontal-stretch: 1; }
+        ComboBox {
+            max-width: 238px; horizontal-stretch: 1;
+            model: ["System", "Light", "Dark"];
+            current-index <=> Preferences.theme;
+            selected => { Preferences.choose-theme(self.current-index); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        Note { text: "Zoom"; horizontal-stretch: 1; }
+        Button {
+            text: "−"; accessible-label: "Zoom out";
+            enabled: Preferences.zoom > 60;
+            clicked => { Preferences.step-zoom(-1); }
+        }
+        percent := LineEdit {
+            width: 68px; accessible-label: "Zoom percentage";
+            input-type: number;
+            text: Preferences.zoom;
+            private property <int> level: Preferences.zoom;
+            changed level => { self.text = self.level; }
+            accepted(value) => {
+                if value.is-float() { Preferences.set-zoom(round(value.to-float())); }
+                self.text = Preferences.zoom;
+            }
+        }
+        Note { text: "%"; }
+        Button {
+            text: "+"; accessible-label: "Zoom in";
+            enabled: Preferences.zoom < 200;
+            clicked => { Preferences.step-zoom(1); }
+        }
+        Button { text: "Reset"; clicked => { Preferences.set-zoom(100); percent.text = "100"; } }
+    }
+    Note { text: "Ctrl + / − to zoom · Ctrl + 0 resets zoom"; }
+    CheckBox {
+        text: "High contrast";
+        checked <=> Preferences.contrast;
+        toggled => { Preferences.set-contrast(self.checked); }
+    }
+    CheckBox {
+        text: "Larger text";
+        checked <=> Preferences.large;
+        toggled => { Preferences.set-large(self.checked); }
+    }
+}
+
+component DesktopSettings inherits VerticalLayout {
+    spacing: 10px;
+    Heading { text: "Startup and tray"; }
+    CheckBox {
+        text: "Run on startup";
+        checked <=> Preferences.startup;
+        toggled => { Preferences.set-startup(self.checked); }
+    }
+    CheckBox {
+        text: "Launch in background at login";
+        enabled: Preferences.startup;
+        checked <=> Preferences.background-launch;
+        toggled => { Preferences.set-background-launch(self.checked); }
+    }
+    CheckBox {
+        text: "Close to tray";
+        checked <=> Preferences.close-to-tray;
+        toggled => { Preferences.set-close-to-tray(self.checked); }
+    }
+    CheckBox {
+        text: "Monochrome tray icon";
+        checked <=> Preferences.monochrome;
+        toggled => { Preferences.set-monochrome(self.checked); }
+    }
+    if !Preferences.tray-available: Note { text: "The system tray is currently unavailable. Talk will open in a window."; }
+}
+
+component ChatSettings inherits VerticalLayout {
+    spacing: 10px;
+    Heading { text: Preferences.temporary ? "Chat" : "Chat and notifications"; }
+    CheckBox {
+        text: Preferences.mobile ? "Send with physical Enter key" : "Send with Enter";
+        checked <=> Preferences.enterSends;
+        toggled => { Preferences.set-enter-sends(self.checked); }
+    }
+    CheckBox {
+        text: "Load image previews automatically";
+        checked <=> Preferences.inline-images;
+        toggled => { Preferences.set-inline-images(self.checked); }
+    }
+    Note { text: "Click an image to preview it in Talk. Sensitive chats always require a click."; }
+    if !Preferences.temporary: CheckBox {
+        text: "Show notifications";
+        checked <=> Preferences.notifications;
+        toggled => { Preferences.set-notifications(self.checked); }
+    }
+    if !Preferences.temporary: CheckBox {
+        text: "Show sender and message previews";
+        enabled: Preferences.notifications;
+        checked <=> Preferences.previews;
+        toggled => { Preferences.set-previews(self.checked); }
+    }
+    if !Preferences.temporary: CheckBox {
+        text: "Play message sound";
+        checked <=> Preferences.message-sound;
+        toggled => { Preferences.set-message-sound(self.checked); }
+    }
+    if Preferences.native-calls && !Preferences.temporary: CheckBox {
+        text: "Play ringing and hang-up sounds";
+        checked <=> Preferences.call-sound;
+        toggled => { Preferences.set-call-sound(self.checked); }
+    }
+}
+
+component Shortcut inherits HorizontalLayout {
+    in property <string> action;
+    in property <string> keys;
+    spacing: 10px;
+    Note { text: root.action; horizontal-stretch: 1; }
+    Note {
+        width: min(200px, parent.width * 0.48);
+        text: root.keys; horizontal-alignment: right;
+        color: Theme.accent; font-weight: 600;
+    }
+}
+
+component Shortcuts inherits VerticalLayout {
+    padding-right: Theme.scroll-gutter;
+    spacing: 12px;
+    Heading { text: "Conversations"; }
+    Shortcut { action: "Find a conversation"; keys: "Ctrl+K"; }
+    Shortcut { action: "New conversation"; keys: "Ctrl+N"; }
+    Shortcut { action: "Previous or next chat"; keys: "Ctrl+PgUp / PgDn"; }
+    Shortcut { action: "Previous or next unread chat"; keys: "Ctrl+Shift+PgUp / PgDn"; }
+    Shortcut { action: "Conversation actions"; keys: "Ctrl+M"; }
+    Shortcut { action: "Search messages"; keys: "Ctrl+F"; }
+    Heading { text: "Writing"; }
+    Shortcut { action: "Focus the draft"; keys: "Ctrl+L"; }
+    Shortcut { action: "Bold or italic"; keys: "Ctrl+B / Ctrl+I"; }
+    Shortcut { action: "Send"; keys: Preferences.enterSends ? "Enter or Ctrl+Enter" : "Ctrl+Enter"; }
+    Shortcut { action: "New line"; keys: Preferences.enterSends ? "Shift+Enter" : "Enter"; }
+    Shortcut { action: "Edit your last message"; keys: "↑ in an empty draft"; }
+    Shortcut { action: "Choose a mention"; keys: "↑ / ↓ then Enter or Tab"; }
+    Heading { text: "Window"; }
+    Shortcut { action: "Zoom in or out"; keys: "Ctrl++ / Ctrl+−"; }
+    Shortcut { action: "Reset zoom"; keys: "Ctrl+0"; }
+    Shortcut { action: "Settings"; keys: "Ctrl+,"; }
+    Shortcut { action: "Show shortcuts"; keys: "F1"; }
+    Shortcut { action: "Dismiss or go back"; keys: "Esc"; }
+}
+
+export component SettingsPane inherits Rectangle {
+    in-out property <bool> shortcuts;
+    changed shortcuts => { contents.content-y = 0px; }
+    callback dismissed();
+    callback quit-app();
+    width: 100%;
+    height: 100%;
+    background: #10243a66;
+    TouchArea {
+        clicked => { scope.focus(); }
+        scroll-event => { return accept; }
+    }
+    scope := FocusScope {
+        init => { self.focus(); }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || event.modifiers.shift {
+                return reject;
+            }
+            if event.text == Key.Escape || (Preferences.mobile && event.text == Key.Back) {
+                if !event.repeat { root.dismissed(); }
+                return accept;
+            }
+            if event.text == Key.F1 { root.shortcuts = true; return accept; }
+            if root.shortcuts {
+                let bottom = min(0px, contents.visible-height - contents.content-height);
+                let page = max(40px, contents.visible-height - 40px);
+                if event.text == Key.Home { contents.content-y = 0px; }
+                else if event.text == Key.End { contents.content-y = bottom; }
+                else if event.text == Key.PageDown { contents.content-y = max(bottom, contents.content-y - page); }
+                else if event.text == Key.PageUp { contents.content-y = min(0px, contents.content-y + page); }
+                else { return reject; }
+                return accept;
+            }
+            return reject;
+        }
+        Dialog {
+            width: min(580px, parent.width - 32px);
+            height: min(760px, parent.height - 32px);
+            VerticalLayout {
+                padding: 20px;
+                spacing: 16px;
+                HorizontalLayout {
+                    height: 36px;
+                    Note {
+                        text: root.shortcuts ? "Shortcuts" : "Settings"; color: Theme.ink; font-weight: 650;
+                        font-size: Preferences.large ? 24px : 20px; horizontal-stretch: 1;
+                    }
+                    Tool {
+                        label: root.shortcuts ? "Settings" : "Shortcuts";
+                        clicked => { root.shortcuts = !root.shortcuts; }
+                    }
+                    Tool { label: "Close"; clicked => { root.dismissed(); } }
+                }
+                contents := ScrollView {
+                    content-width: self.visible-width;
+                    if root.shortcuts: Shortcuts { width: parent.width; }
+                    if !root.shortcuts: VerticalLayout {
+                        width: parent.width;
+                        padding-right: Theme.scroll-gutter;
+                        spacing: 20px;
+                        if !Preferences.offline: AccountsSection {}
+                        if Preferences.offline: VerticalLayout {
+                            spacing: 10px;
+                            Note { text: "Offline preview · Changes are temporary and do not affect a real account."; }
+                            AccountSettings {}
+                        }
+                        if Preferences.profile-loading: Note { text: "Loading settings…"; }
+                        if Preferences.profile-ready: ChatSettings {}
+                        if Preferences.profile-ready: AppearanceSettings {}
+                        if Preferences.profile-ready && !Preferences.temporary && !Preferences.mobile: DesktopSettings {}
+                        Heading { text: "About Talk Native"; }
+                        AboutSlint {}
+                        if !Preferences.offline: Button { text: "Quit Talk Native"; clicked => { root.quit-app(); } }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,153 @@
+import { ScrollView, Slider } from "std-widgets.slint";
+import { Theme, Label, Tool, DismissArea } from "shared.slint";
+
+export enum VideoMode { idle, loading, playing, paused, finished, failed, unavailable }
+export struct Playback { mode: VideoMode, position: float, duration: float }
+
+export component MediaViewer inherits Rectangle {
+    in property <[image]> photo;
+    in property <[image]> fallback;
+    in property <Playback> playback;
+    callback action(string);
+    callback seek(float);
+    private property <bool> video: playback.mode != VideoMode.idle;
+    private property <bool> controls: playback.mode == VideoMode.playing
+        || playback.mode == VideoMode.paused || playback.mode == VideoMode.finished;
+    private property <bool> failed: video ? playback.mode == VideoMode.failed || playback.mode == VideoMode.unavailable
+        : photo.length > 0 && photo[0].width == 0;
+    private property <[image]> displayed: photo.length > 0 && photo[0].width > 0 ? photo : fallback;
+    private property <bool> loaded: displayed.length > 0 && displayed[0].width > 0;
+    private property <bool> full-photo: !video && photo.length > 0 && photo[0].width > 0;
+    private property <bool> can-zoom: full-photo && (photo[0].width * 1phx > pan.width || photo[0].height * 1phx > pan.height);
+    private property <bool> zoomed;
+    changed can-zoom => { if !can-zoom { zoomed = false; } }
+    changed zoomed => {
+        pan.content-x = (pan.width - pan.content-width) / 2;
+        pan.content-y = (pan.height - pan.content-height) / 2;
+    }
+    private property <string> recovery: root.video ? "video-files" : "retry-preview";
+    public function shortcut(event: KeyEvent) -> EventResult {
+        if event.modifiers.control || event.modifiers.alt || event.modifiers.meta { return accept; }
+        if event.text == Key.Tab {
+            if command.focused || play.focused || (event.modifiers.shift && !close.focused) { close.focus(); }
+            else if command.visible { command.focus(); }
+            else if root.controls { play.focus(); }
+            else { close.focus(); }
+            return accept;
+        }
+        if event.modifiers.shift { return accept; }
+        if (event.text == " " || event.text == Key.Return)
+            && (close.focused || (command.visible && command.focused) || (root.controls && play.focused)) {
+            return reject;
+        }
+        if !event.repeat && (event.text == Key.Escape || event.text == Key.Back) {
+            root.action("close-preview");
+        } else if root.failed && !event.repeat && event.text == Key.Return {
+            root.action(root.recovery);
+        } else if can-zoom && !event.repeat && (event.text == " " || event.text == Key.Return) {
+            zoomed = !zoomed;
+        } else if zoomed {
+            if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                pan.content-x = clamp(pan.content-x + (event.text == Key.LeftArrow ? 80px : -80px), pan.width - pan.content-width, 0px);
+            } else if event.text == Key.UpArrow || event.text == Key.DownArrow {
+                pan.content-y = clamp(pan.content-y + (event.text == Key.UpArrow ? 80px : -80px), pan.height - pan.content-height, 0px);
+            }
+        } else if root.controls {
+            if event.text == " " && !event.repeat {
+                root.action("toggle-video");
+            } else if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+                root.seek(root.playback.position + (event.text == Key.LeftArrow ? -5 : 5));
+            }
+        }
+        return accept;
+    }
+    background: #101923;
+    DismissArea { dismiss => { if !root.zoomed { root.action("close-preview"); } } }
+    if root.loaded && !root.zoomed: Image {
+        private property <length> available: parent.height - (root.controls ? 126px : 76px);
+        width: min(parent.width - 36px, self.source.width * 1phx);
+        height: min(self.available, self.source.height * 1phx);
+        y: 58px + (self.available - self.height) / 2;
+        source: root.displayed[0]; image-fit: contain;
+        if root.can-zoom: TouchArea {
+            private property <float> scale: min(parent.width / (parent.source.width * 1phx),
+                parent.height / (parent.source.height * 1phx));
+            width: self.scale * parent.source.width * 1phx;
+            height: self.scale * parent.source.height * 1phx;
+            mouse-cursor: pointer;
+            clicked => { root.zoomed = true; }
+        }
+        if root.video: TouchArea {
+            mouse-cursor: pointer;
+            clicked => { if root.controls { root.action("toggle-video"); } }
+        }
+    }
+    pan := ScrollView {
+        visible: root.zoomed;
+        x: 18px; y: 58px; width: parent.width - 36px; height: parent.height - 76px;
+        mouse-drag-pan-enabled: true;
+        content-width: root.zoomed ? max(self.width, root.photo[0].width * 1phx) : self.width;
+        content-height: root.zoomed ? max(self.height, root.photo[0].height * 1phx) : self.height;
+        if root.zoomed: Image {
+            source: root.photo[0];
+            width: self.source.width * 1phx; height: self.source.height * 1phx;
+            x: (pan.content-width - self.width) / 2; y: (pan.content-height - self.height) / 2;
+        }
+    }
+    if !root.loaded && !root.failed: Text {
+        text: root.video ? "Loading video…" : "Loading image…";
+        color: white; horizontal-alignment: center; vertical-alignment: center;
+    }
+    HorizontalLayout {
+        x: max(16px, Theme.back-gutter); width: parent.width - 2 * self.x;
+        y: 12px; height: 36px; spacing: 10px;
+        Label {
+            color: white; horizontal-stretch: 1;
+            text: root.failed ? (root.video ? (root.playback.mode == VideoMode.failed ? "Cannot play video" : "Video unavailable")
+                : root.loaded ? "Showing thumbnail" : "Preview unavailable")
+                : root.full-photo ? "\{root.photo[0].width} × \{root.photo[0].height} px"
+                : root.loaded && !root.video ? "Loading image…"
+                : root.loaded && root.playback.mode == VideoMode.loading ? "Loading video…" : "";
+        }
+        command := Tool {
+            visible: root.can-zoom || root.failed; primary: true;
+            label: root.failed ? (root.video ? "Open in Files" : "Retry") : root.zoomed ? "Fit to window" : "100%";
+            accessible-label: root.can-zoom && !root.zoomed ? "Show preview at actual size" : self.label;
+            clicked => {
+                if root.failed { root.action(root.recovery); }
+                else if root.can-zoom { root.zoomed = !root.zoomed; }
+            }
+        }
+        close := Tool { width: 84px; label: "Close"; primary: true; clicked => { root.action("close-preview"); } }
+    }
+    Rectangle {
+        visible: root.controls;
+        x: max(16px, Theme.back-gutter); width: parent.width - 2 * self.x;
+        y: parent.height - 58px; height: 46px;
+        background: Theme.rail; border-radius: 12px;
+        HorizontalLayout {
+            padding: 5px; padding-right: 14px; spacing: 12px;
+            play := Tool {
+                width: 76px; primary: true;
+                label: root.playback.mode == VideoMode.playing ? "Pause" : root.playback.mode == VideoMode.finished ? "Replay" : "Play";
+                clicked => { root.action("toggle-video"); }
+            }
+            if root.playback.duration > 0: Slider {
+                accessible-label: "Video position in seconds";
+                maximum: root.playback.duration; step: 5;
+                private property <bool> dragging;
+                private property <float> position: root.playback.position;
+                init => { self.value = self.position; }
+                changed position => { if !self.dragging { self.value = self.position; } }
+                changed(value) => { self.dragging = true; }
+                released(value) => { self.dragging = false; root.seek(value); }
+            }
+            if root.playback.duration == 0: Rectangle { horizontal-stretch: 1; }
+            Label {
+                font-size: Theme.small;
+                text: Theme.clock(root.playback.position)
+                    + (root.playback.duration > 0 ? " / " + Theme.clock(root.playback.duration) : "");
+            }
+        }
+    }
+}

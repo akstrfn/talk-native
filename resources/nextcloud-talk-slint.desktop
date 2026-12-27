@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Talk Native
+Comment=An unofficial client for Nextcloud Talk
+Exec=nextcloud-talk-native
+Icon=nextcloud-talk-slint
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=Nextcloud;Nextcloud Talk;Talk;Chat;Messaging;
