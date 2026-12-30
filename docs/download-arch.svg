@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="208" height="60" viewBox="0 0 208 60">
+  <title>Download Arch Linux Package · x86-64</title>
+  <rect width="208" height="60" rx="10" fill="#0077b6"/>
+  <path d="M29 18v16m-7-7 7 7 7-7m-17 8v5h20v-5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <g font-family="Arial, sans-serif" fill="#fff">
+    <text x="54" y="26" font-size="17" font-weight="bold">Arch Linux</text>
+    <text x="54" y="45" font-size="14">Package · x86-64</text>
+  </g>
+</svg>

@@ -6,19 +6,18 @@ Chat, share files, record voice messages and join audio or video calls. Talk Nat
 
 [![Talk Native showing a group chat with sample conversations](docs/talk-native.png)](docs/talk-native.png)
 
-## Get started
+## Download v0.1.0 preview
 
-This is a preview. Check [Releases](https://github.com/akstrfn/talk-native/releases) for available downloads and [platform requirements](docs/install.md) before installing.
+[![Download the Linux x86-64 AppImage](docs/download-linux.svg)](https://github.com/akstrfn/talk-native/releases/download/v0.1.0/Talk-Native-x86_64.AppImage)
+[![Download the Arch Linux x86-64 package](docs/download-arch.svg)](https://github.com/akstrfn/talk-native/releases/download/v0.1.0/nextcloud-talk-native-git-0.1.0.r1.gb1c3c49f5e00-1-x86_64.pkg.tar.zst)
+[![Download the Windows x64 ZIP](docs/download-windows.svg)](https://github.com/akstrfn/talk-native/releases/download/v0.1.0/Talk-Native-windows-x64.zip)
 
-**Arch Linux** users can build from a full Git checkout with `base-devel` and Git installed.
+[Installation and requirements](docs/install.md) · [Release notes, checksums and signatures](https://github.com/akstrfn/talk-native/releases/tag/v0.1.0)
 
-```sh
-git clone https://github.com/akstrfn/talk-native.git
-cd talk-native/archlinux
-makepkg -si
-```
+- **Linux** — The AppImage requires OpenSSL 3 and GStreamer 1.26 or newer. On Arch Linux, use the native package.
+- **Windows** — Extract the entire ZIP, then double-click `Talk\bin\nextcloud-talk-native.exe`. Keep the extracted folder together.
 
-Open Talk Native, enter your Nextcloud address and approve the sign-in in your browser.
+On first launch, enter your Nextcloud address and approve the sign-in in your browser.
 
 [Using Talk Native](docs/usage.md) · [Building from source](docs/build.md) · [Security](SECURITY.md)
 

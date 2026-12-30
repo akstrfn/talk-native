@@ -16,13 +16,27 @@ sudo apt install gstreamer1.0-alsa gstreamer1.0-libav gstreamer1.0-nice gstreame
 
 Make the AppImage executable. Move it to a permanent location before enabling **Settings → Startup and tray → Run on startup**. Keep the same path for updates, or toggle startup off and on after moving the file. On systems without FUSE, use the AppImage's `--appimage-extract-and-run` option.
 
-On Arch Linux use the [package recipe](../archlinux/PKGBUILD) from a full Git clone. GitHub's automatic source archives lack the Git metadata the recipe uses to build the committed revision. On Plasma choose the KDE portal and KWallet providers. To update, pull the latest revision and run `makepkg -si` in `archlinux/` again.
-
 Screen sharing and file selection require a portal backend that provides ScreenCast and FileChooser. X11 screenshot paste needs `xclip`. Spelling suggestions require Hunspell and a dictionary for your language.
+
+### Arch Linux
+
+Download the **Arch Linux** package from the [README](../README.md) and verify it against the signed checksums on the [release page](https://github.com/akstrfn/talk-native/releases). Install it with `sudo pacman -U` followed by the path to the downloaded `.pkg.tar.zst` file. On Plasma choose the KDE portal and KWallet providers.
+
+To build from source instead, install `base-devel` and Git, then use the [package recipe](../archlinux/PKGBUILD) from a full Git checkout. GitHub's automatic source archives lack the Git metadata the recipe needs.
+
+```sh
+git clone https://github.com/akstrfn/talk-native.git
+cd talk-native/archlinux
+makepkg -si
+```
 
 ## Windows
 
-Extract the entire x64 ZIP and run **Talk.cmd**. Keep the `bin` and `lib` directories together. Move the folder before enabling startup. Saved logins use Windows Credential Manager. For a temporary session run `bin\nextcloud-talk-native.exe --session-only`. Screen sharing captures the entire primary screen. Windows N needs the Media Feature Pack.
+1. Extract the entire x64 ZIP and move the `Talk` folder to its permanent location.
+2. Open `Talk\bin` and double-click **nextcloud-talk-native.exe**. You can also run **Talk.cmd** in the `Talk` folder. It starts the same executable.
+3. For desktop access, create a shortcut to the EXE. Leave the EXE in place so it can find the DLLs in `bin` and the media plugins in `lib`.
+
+Saved logins use Windows Credential Manager. For a temporary session run `bin\nextcloud-talk-native.exe --session-only` from the `Talk` folder. Screen sharing captures the entire primary screen. Windows N needs the Media Feature Pack.
 
 ## Android
 

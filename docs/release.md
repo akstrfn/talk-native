@@ -31,6 +31,8 @@ Windows runner. It has read access to repository contents and leaves a
    signed Android packages. Regenerate `SHA256SUMS` over the final files
    after signing. Compare the draft's attachments and checksums with those
    files. Keep logs, test builds and signing material out of the release.
+6. After publication, update the [README](../README.md) preview version,
+   download buttons and release notes link. Check each link while signed out.
 
 Link to [platform requirements](install.md) and list minimum versions, known
 limitations and the source archives in the release description. Users on
